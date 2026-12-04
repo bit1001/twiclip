@@ -1,0 +1,103 @@
+name: Build iOS IPA & Run Tests
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    name: Xcode 16 Test & Package Unsigned IPA
+    runs-on: macos-15
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Ensure XcodeGen Installed
+        run: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          xcodegen --version
+
+      - name: Generate Xcode Project
+        run: xcodegen generate
+
+      - name: Select Available iPhone Simulator & Run Unit Tests
+        run: |
+          SIM_UDID=$(xcrun simctl list devices available -j | python3 -c "
+          import sys, json
+          data = json.load(sys.stdin).get('devices', {})
+          for runtime in sorted(data.keys(), reverse=True):
+              if 'iOS' in runtime:
+                  for dev in data[runtime]:
+                      if dev.get('isAvailable') and 'iPhone' in dev.get('name', ''):
+                          print(dev['udid'])
+                          sys.exit(0)
+          sys.exit(1)
+          ")
+          echo "Running unit tests on Simulator UDID: $SIM_UDID"
+          xcodebuild test \
+            -project TwiClip.xcodeproj \
+            -scheme TwiClip \
+            -destination "platform=iOS Simulator,id=$SIM_UDID" \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: Build Release iOS Application (Unsigned)
+        run: |
+          xcodebuild build \
+            -project TwiClip.xcodeproj \
+            -scheme TwiClip \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: Package Unsigned IPA
+        run: |
+          mkdir -p build/ipa/Payload
+          cp -R build/DerivedData/Build/Products/Release-iphoneos/TwiClip.app build/ipa/Payload/
+          cd build/ipa
+          zip -qry ../../TwiClip-unsigned.ipa Payload
+          ls -lh ../../TwiClip-unsigned.ipa
+
+      - name: Upload IPA Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: TwiClip-unsigned-ipa
+          path: TwiClip-unsigned.ipa
+          retention-days: 90
+
+      - name: Publish GitHub Release (on main or version tag)
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            TAG_NAME="${GITHUB_REF#refs/tags/}"
+          else
+            TAG_NAME="v1.0.${GITHUB_RUN_NUMBER}"
+          fi
+          NOTES="TwiClip iOS 原生客户端自动构建版本（Unsigned IPA）。可使用 AltStore / SideStore / Sideloadly / Feather / TrollStore 安装至 iPhone 或 iPad。"
+          if gh release view "$TAG_NAME" >/dev/null 2>&1; then
+            gh release upload "$TAG_NAME" TwiClip-unsigned.ipa --clobber
+          else
+            gh release create "$TAG_NAME" TwiClip-unsigned.ipa \
+              --title "TwiClip iOS $TAG_NAME" \
+              --notes "$NOTES"
+          fi
