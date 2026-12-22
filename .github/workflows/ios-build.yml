@@ -17,8 +17,8 @@ permissions:
 jobs:
   build-and-release:
     name: Xcode Test & Package Unsigned IPA
-    runs-on: macos-latest
-    timeout-minutes: 30
+    runs-on: macos-15-intel
+    timeout-minutes: 35
 
     steps:
       - name: Checkout Repository
