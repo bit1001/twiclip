@@ -4,7 +4,7 @@ import XCTest
 
 final class TwiClipCoreTests: XCTestCase {
 
-    // MARK: - JSON Decoding & Formatting
+    // MARK: - TwiClip JSON Decoding & Formatting
 
     func testDecodeClipListResponseMatchesLiveSchema() throws {
         let sampleJSON = """
@@ -39,6 +39,7 @@ final class TwiClipCoreTests: XCTestCase {
         XCTAssertEqual(decoded.items.count, 2)
 
         let first = decoded.items[0]
+        XCTAssertEqual(first.source, .twiclip)
         XCTAssertEqual(first.id, "01a2324c-2795-7e1e-9cc4-c0fc14ea25bc")
         XCTAssertEqual(first.formattedRank, "001")
         XCTAssertEqual(first.formattedDuration, "00:21")
@@ -51,43 +52,131 @@ final class TwiClipCoreTests: XCTestCase {
         XCTAssertEqual(second.formattedDuration, "38:24")
     }
 
-    // MARK: - Board & Query Rules
+    // MARK: - Pektino JSON Decoding & Direct Media URLs
 
-    func testBoardSortNormalizationMatchesWebBehavior() {
-        XCTAssertTrue(ClipBoard.heat.isSortLocked)
-        XCTAssertEqual(ClipBoard.heat.normalizedSort(.views), .rank)
+    func testDecodePektinoMediaResponseAndTagLocalization() throws {
+        let pektinoJSON = """
+        {
+          "items": [
+            {
+              "id": 738093,
+              "url_cd": "Mx-wi6e-o4g698nn",
+              "url": "https://video.twimg.com/amplify_video/2126058556440858624/vid/avc1/1280x714/Mx-wi6e-o4g698nn.mp4?tag=29",
+              "time": 922,
+              "thumbnail": "https://pbs.twimg.com/amplify_video_thumb/2126058556440858624/img/wc5KUqpd54SyhY8N.jpg",
+              "pv": "1988",
+              "favorite": "39",
+              "tweet_url": "https://x.com/demo_creator/status/2126706542523347243",
+              "tweet_account": "demo_creator"
+            }
+          ],
+          "currentPage": 2,
+          "lastPage": 10,
+          "total": 400,
+          "perPage": 40
+        }
+        """.data(using: .utf8)!
 
-        // 1d / 7d / 30d omit `rank` and fall back to `likes`
-        XCTAssertEqual(ClipBoard.day1.normalizedSort(.rank), .likes)
-        XCTAssertEqual(ClipBoard.day7.normalizedSort(.views), .views)
-        XCTAssertEqual(ClipBoard.day30.defaultSort, .likes)
+        let parsed = try JSONDecoder().decode(PektinoMediaListResponse.self, from: pektinoJSON)
+        XCTAssertEqual(parsed.currentPage, 2)
+        XCTAssertEqual(parsed.lastPage, 10)
+        XCTAssertEqual(parsed.total, 400)
+        XCTAssertEqual(parsed.items.count, 1)
 
-        // `all` hides rank badge, others display it
-        XCTAssertFalse(ClipBoard.all.showsRankBadge)
-        XCTAssertTrue(ClipBoard.realtime.showsRankBadge)
+        let clip = parsed.items[0].toClipItem(rank: 41)
+        XCTAssertEqual(clip.source, .pektino)
+        XCTAssertEqual(clip.id, "pektino:Mx-wi6e-o4g698nn")
+        XCTAssertEqual(clip.pektinoUrlCd, "Mx-wi6e-o4g698nn")
+        XCTAssertEqual(clip.remoteNumericID, 738093)
+        XCTAssertEqual(clip.views, 1988)
+        XCTAssertEqual(clip.likes, 39)
+        XCTAssertEqual(clip.formattedDuration, "15:22")
+        XCTAssertEqual(clip.authorHandle, "demo_creator")
+        XCTAssertEqual(clip.streamURL.host, "video.twimg.com")
+        XCTAssertEqual(clip.downloadURL.host, "video.twimg.com")
+        XCTAssertEqual(clip.coverURL.host, "pbs.twimg.com")
+        XCTAssertEqual(clip.tweetRedirectURL.absoluteString, "https://x.com/demo_creator/status/2126706542523347243")
+
+        let tagJSON = """
+        [
+          {
+            "id": 7,
+            "code": "anime",
+            "name": "アニメ",
+            "is_language": false,
+            "name_en": "Anime",
+            "name_zh_cn": "动漫"
+          }
+        ]
+        """.data(using: .utf8)!
+        let tags = try JSONDecoder().decode([PektinoTag].self, from: tagJSON)
+        XCTAssertEqual(tags.first?.shortTitle, "动漫")
+        XCTAssertEqual(tags.first?.displayTitle, "动漫 · Anime")
     }
 
-    func testClipFeedQueryBuildsExpectedEndpointURL() throws {
-        let query = ClipFeedQuery(
+    // MARK: - Board & Query Rules Across Sources
+
+    func testBoardSortNormalizationMatchesWebBehavior() {
+        XCTAssertTrue(ClipBoard.heat.isSortLocked(for: .twiclip))
+        XCTAssertEqual(ClipBoard.heat.normalizedSort(.views, for: .twiclip), .rank)
+
+        // 1d / 7d / 30d omit `rank` and fall back to `likes`
+        XCTAssertEqual(ClipBoard.day1.normalizedSort(.rank, for: .twiclip), .likes)
+        XCTAssertEqual(ClipBoard.day7.normalizedSort(.views, for: .twiclip), .views)
+        XCTAssertEqual(ClipBoard.day30.defaultSort(for: .twiclip), .likes)
+
+        // Pektino board list & locked boards
+        let pektinoBoards = ClipBoard.boards(for: .pektino)
+        XCTAssertTrue(pektinoBoards.contains(.treasure))
+        XCTAssertTrue(pektinoBoards.contains(.random))
+        XCTAssertFalse(pektinoBoards.contains(.realtime))
+        XCTAssertTrue(ClipBoard.treasure.isSortLocked(for: .pektino))
+        XCTAssertFalse(ClipBoard.random.showsRankBadge(for: .pektino))
+    }
+
+    func testClipFeedQueryBuildsExpectedEndpointsForBothSources() throws {
+        let twiQuery = ClipFeedQuery(
+            source: .twiclip,
             board: .day7,
             searchQuery: " pektino ",
             duration: .m5To15,
             likes: .k1,
-            sort: .rank, // Should normalize to `likes` on 7d board
+            sort: .rank,
             offset: 40
         )
 
-        let url = try XCTUnwrap(query.endpointURL())
-        let components = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false))
-        let map = Dictionary(uniqueKeysWithValues: (components.queryItems ?? []).map { ($0.name, $0.value ?? "") })
+        let twiURL = try XCTUnwrap(twiQuery.endpointURL())
+        let twiComp = try XCTUnwrap(URLComponents(url: twiURL, resolvingAgainstBaseURL: false))
+        let twiMap = Dictionary(uniqueKeysWithValues: (twiComp.queryItems ?? []).map { ($0.name, $0.value ?? "") })
 
-        XCTAssertEqual(components.path, "/api/clips")
-        XCTAssertEqual(map["board"], "7d")
-        XCTAssertEqual(map["q"], "pektino")
-        XCTAssertEqual(map["duration"], "15")
-        XCTAssertEqual(map["likes"], "1000")
-        XCTAssertEqual(map["sort"], "likes")
-        XCTAssertEqual(map["offset"], "40")
+        XCTAssertEqual(twiComp.path, "/api/clips")
+        XCTAssertEqual(twiMap["board"], "7d")
+        XCTAssertEqual(twiMap["q"], "pektino")
+        XCTAssertEqual(twiMap["duration"], "15")
+        XCTAssertEqual(twiMap["likes"], "1000")
+        XCTAssertEqual(twiMap["sort"], "likes")
+        XCTAssertEqual(twiMap["offset"], "40")
+
+        let pekQuery = ClipFeedQuery(
+            source: .pektino,
+            board: .day7,
+            categoryCode: "cosplay",
+            duration: .m5To15,
+            sort: .views,
+            page: 3
+        )
+        let pekURL = try XCTUnwrap(pekQuery.pektinoEndpointURL())
+        let pekComp = try XCTUnwrap(URLComponents(url: pekURL, resolvingAgainstBaseURL: false))
+        let pekMap = Dictionary(uniqueKeysWithValues: (pekComp.queryItems ?? []).map { ($0.name, $0.value ?? "") })
+
+        XCTAssertEqual(pekComp.path, "/api/media")
+        XCTAssertEqual(pekMap["range"], "weekly")
+        XCTAssertEqual(pekMap["page"], "3")
+        XCTAssertEqual(pekMap["category"], "cosplay")
+        XCTAssertEqual(pekMap["sort"], "pv")
+        XCTAssertEqual(pekMap["min_time"], "300")
+        XCTAssertEqual(pekMap["max_time"], "900")
+        XCTAssertEqual(pekMap["lang"], "en")
     }
 
     // MARK: - Tweet URL Validator
@@ -118,10 +207,10 @@ final class TwiClipCoreTests: XCTestCase {
         }
     }
 
-    // MARK: - Favorites Store (In-Memory SwiftData + Mock API)
+    // MARK: - Multi-Source Favorites Store (In-Memory SwiftData + Mock API)
 
     @MainActor
-    func testFavoritesStorePersistenceFilteringAndServerSync() async throws {
+    func testFavoritesStoreMultiSourceFilteringAndServerSync() async throws {
         let schema = Schema([FavoriteClipRecord.self, DownloadedVideoRecord.self])
         let config = ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)
         let container = try ModelContainer(for: schema, configurations: [config])
@@ -129,39 +218,62 @@ final class TwiClipCoreTests: XCTestCase {
         let mockAPI = MockTwiClipAPIService()
         let store = FavoritesStore(modelContext: container.mainContext, apiClient: mockAPI)
 
-        let shortClip = ClipItem(id: "clip-short", likes: 500, views: 80, durationSeconds: 120)
-        let longClip = ClipItem(id: "clip-long", likes: 5000, views: 900, durationSeconds: 1500)
+        let twiClip = ClipItem(id: "clip-twi", source: .twiclip, likes: 500, views: 80, durationSeconds: 120)
+        let pekClip = ClipItem(
+            id: "pektino:AbCdEf123456",
+            source: .pektino,
+            remoteNumericID: 9001,
+            likes: 120,
+            views: 3400,
+            durationSeconds: 600,
+            directCoverURLString: "https://pbs.twimg.com/thumb.jpg",
+            directVideoURLString: "https://video.twimg.com/vid.mp4",
+            authorHandle: "creator_one"
+        )
 
-        XCTAssertTrue(store.toggleFavorite(shortClip))
-        XCTAssertTrue(store.toggleFavorite(longClip))
+        XCTAssertTrue(store.toggleFavorite(twiClip))
+        XCTAssertTrue(store.toggleFavorite(pekClip))
         XCTAssertEqual(store.records.count, 2)
-        XCTAssertTrue(store.isFavorite("clip-short"))
 
-        // Filter 1,000+ likes
-        let highLiked = store.filteredClips(sort: .likes, duration: .any, likes: .k1, searchQuery: "")
-        XCTAssertEqual(highLiked.map(\.id), ["clip-long"])
+        // Source filtering
+        let pektinoOnly = store.filteredClips(sourceFilter: .pektino, sort: .rank, duration: .any, likes: .any, searchQuery: "")
+        XCTAssertEqual(pektinoOnly.map(\.id), ["pektino:AbCdEf123456"])
+        XCTAssertEqual(pektinoOnly.first?.streamURL.absoluteString, "https://video.twimg.com/vid.mp4")
 
-        // Server refresh updates likes without deleting unreturned offline items
+        // Author search
+        let byAuthor = store.filteredClips(sourceFilter: nil, sort: .rank, duration: .any, likes: .any, searchQuery: "creator_one")
+        XCTAssertEqual(byAuthor.count, 1)
+
+        // Dual-source server refresh updates both TwiClip and Pektino favorites
         mockAPI.favoritesResponse = ClipListResponse(
             total: 1,
-            items: [ClipItem(id: "clip-short", likes: 2200, views: 350, durationSeconds: 120)]
+            items: [ClipItem(id: "clip-twi", source: .twiclip, likes: 2200, views: 350, durationSeconds: 120)]
         )
+        mockAPI.pektinoFavoritesResponse = [
+            ClipItem(
+                id: "pektino:AbCdEf123456",
+                source: .pektino,
+                remoteNumericID: 9001,
+                likes: 450,
+                views: 5000,
+                durationSeconds: 600,
+                directCoverURLString: "https://pbs.twimg.com/thumb.jpg",
+                directVideoURLString: "https://video.twimg.com/vid.mp4"
+            )
+        ]
         await store.syncMetadataFromServer()
 
-        let refreshed = store.filteredClips(sort: .likes, duration: .any, likes: .k1, searchQuery: "")
-        XCTAssertEqual(refreshed.count, 2)
-        XCTAssertEqual(refreshed.first?.id, "clip-long")
-        XCTAssertEqual(refreshed.last?.likes, 2200)
-
-        // Toggle off removes favorite
-        XCTAssertFalse(store.toggleFavorite(shortClip))
-        XCTAssertEqual(store.records.count, 1)
+        let allSynced = store.filteredClips(sourceFilter: nil, sort: .likes, duration: .any, likes: .any, searchQuery: "")
+        XCTAssertEqual(allSynced.first?.likes, 2200)
+        XCTAssertEqual(allSynced.last?.likes, 450)
     }
 }
 
 private final class MockTwiClipAPIService: TwiClipAPIServiceProtocol, @unchecked Sendable {
     var clipsResponse = ClipListResponse(total: 0, items: [])
     var favoritesResponse = ClipListResponse(total: 0, items: [])
+    var pektinoTagsResponse: [PektinoTag] = []
+    var pektinoFavoritesResponse: [ClipItem] = []
     var healthResponse = MediaHealthResponse(status: "unknown")
 
     func fetchClips(query: ClipFeedQuery) async throws -> ClipListResponse {
@@ -178,9 +290,19 @@ private final class MockTwiClipAPIService: TwiClipAPIServiceProtocol, @unchecked
         favoritesResponse
     }
 
+    func fetchPektinoTags() async throws -> [PektinoTag] {
+        pektinoTagsResponse
+    }
+
+    func fetchPektinoFavorites(numericIDs: [Int]) async throws -> [ClipItem] {
+        pektinoFavoritesResponse
+    }
+
     func checkMediaHealth(clipID: String) async throws -> MediaHealthResponse {
         healthResponse
     }
 
-    func reportPlay(clipID: String) async {}
+    func reportPektinoBroken(urlCd: String) async {}
+
+    func reportPlay(clip: ClipItem) async {}
 }

@@ -15,6 +15,18 @@ struct SettingsView: View {
 
         NavigationStack {
             Form {
+                Section("视频站数据源") {
+                    Picker("当前活跃视频源", selection: $bindableSettings.activeSource) {
+                        ForEach(VideoSiteSource.allCases) { source in
+                            Text("\(source.displayName) (\(source.domainLabel))")
+                                .tag(source)
+                        }
+                    }
+                    Text("你也可以随时在「发现」页顶部胶囊一键切换 TwiClip 与 Pektino 视频源。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
                 Section("播放器偏好") {
                     Toggle("单条视频自动循环播放", isOn: $bindableSettings.loopSingleClip)
 
@@ -65,8 +77,8 @@ struct SettingsView: View {
 
                 Section("数据统计与说明") {
                     LabeledContent("本地收藏数量", value: "\(favoritesStore.records.count) 条")
-                    LabeledContent("数据源站点", value: "twiclip.app")
-                    LabeledContent("版本", value: "1.0.0 (iOS 17+)")
+                    LabeledContent("支持数据源", value: "twiclip.app / pektino.com")
+                    LabeledContent("版本", value: "1.1.0 (iOS 17+)")
                 }
             }
             .navigationTitle("设置")

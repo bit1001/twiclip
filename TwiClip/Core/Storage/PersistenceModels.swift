@@ -4,6 +4,8 @@ import SwiftData
 @Model
 final class FavoriteClipRecord {
     @Attribute(.unique) var clipID: String
+    var sourceRaw: String?
+    var remoteNumericID: Int?
     var likes: Int
     var sourceLikes: Int?
     var estimatedLikes: Double?
@@ -11,10 +13,16 @@ final class FavoriteClipRecord {
     var views: Int
     var durationSeconds: Double?
     var page: String?
+    var directCoverURLString: String?
+    var directVideoURLString: String?
+    var directTweetURLString: String?
+    var authorHandle: String?
     var favoritedAt: Date
 
     init(
         clipID: String,
+        source: VideoSiteSource = .twiclip,
+        remoteNumericID: Int? = nil,
         likes: Int = 0,
         sourceLikes: Int? = nil,
         estimatedLikes: Double? = nil,
@@ -22,9 +30,15 @@ final class FavoriteClipRecord {
         views: Int = 0,
         durationSeconds: Double? = nil,
         page: String? = nil,
+        directCoverURLString: String? = nil,
+        directVideoURLString: String? = nil,
+        directTweetURLString: String? = nil,
+        authorHandle: String? = nil,
         favoritedAt: Date = .now
     ) {
         self.clipID = clipID
+        self.sourceRaw = source.rawValue
+        self.remoteNumericID = remoteNumericID
         self.likes = likes
         self.sourceLikes = sourceLikes
         self.estimatedLikes = estimatedLikes
@@ -32,12 +46,18 @@ final class FavoriteClipRecord {
         self.views = views
         self.durationSeconds = durationSeconds
         self.page = page
+        self.directCoverURLString = directCoverURLString
+        self.directVideoURLString = directVideoURLString
+        self.directTweetURLString = directTweetURLString
+        self.authorHandle = authorHandle
         self.favoritedAt = favoritedAt
     }
 
     convenience init(from item: ClipItem, favoritedAt: Date = .now) {
         self.init(
             clipID: item.id,
+            source: item.source,
+            remoteNumericID: item.remoteNumericID,
             likes: item.likes,
             sourceLikes: item.sourceLikes,
             estimatedLikes: item.estimatedLikes,
@@ -45,11 +65,31 @@ final class FavoriteClipRecord {
             views: item.views,
             durationSeconds: item.durationSeconds,
             page: item.page,
+            directCoverURLString: item.directCoverURLString,
+            directVideoURLString: item.directVideoURLString,
+            directTweetURLString: item.directTweetURLString,
+            authorHandle: item.authorHandle,
             favoritedAt: favoritedAt
         )
     }
 
+    var source: VideoSiteSource {
+        get {
+            if let raw = sourceRaw, let parsed = VideoSiteSource(rawValue: raw) {
+                return parsed
+            }
+            return clipID.hasPrefix("pektino:") ? .pektino : .twiclip
+        }
+        set {
+            sourceRaw = newValue.rawValue
+        }
+    }
+
     func update(from item: ClipItem) {
+        self.source = item.source
+        if let numID = item.remoteNumericID {
+            self.remoteNumericID = numID
+        }
         self.likes = item.likes
         self.sourceLikes = item.sourceLikes
         self.estimatedLikes = item.estimatedLikes
@@ -61,11 +101,25 @@ final class FavoriteClipRecord {
         if let page = item.page {
             self.page = page
         }
+        if let cover = item.directCoverURLString {
+            self.directCoverURLString = cover
+        }
+        if let video = item.directVideoURLString {
+            self.directVideoURLString = video
+        }
+        if let tweet = item.directTweetURLString {
+            self.directTweetURLString = tweet
+        }
+        if let author = item.authorHandle {
+            self.authorHandle = author
+        }
     }
 
     func toClipItem(rank: Int? = nil) -> ClipItem {
         ClipItem(
             id: clipID,
+            source: source,
+            remoteNumericID: remoteNumericID,
             rank: rank,
             likes: likes,
             sourceLikes: sourceLikes,
@@ -73,18 +127,24 @@ final class FavoriteClipRecord {
             siteLikes: siteLikes,
             views: views,
             durationSeconds: durationSeconds,
-            page: page
+            page: page,
+            directCoverURLString: directCoverURLString,
+            directVideoURLString: directVideoURLString,
+            directTweetURLString: directTweetURLString,
+            authorHandle: authorHandle
         )
     }
 }
 
 enum DownloadSourceKind: String, Codable, Sendable {
     case twiclip = "twiclip"
+    case pektino = "pektino"
     case xTweet = "xTweet"
 
     var label: String {
         switch self {
         case .twiclip: return "TwiClip"
+        case .pektino: return "Pektino"
         case .xTweet: return "X 推文解析"
         }
     }
@@ -116,6 +176,7 @@ final class DownloadedVideoRecord {
     var stateRaw: String
     var remoteVideoURLString: String
     var originalPageURLString: String?
+    var directCoverURLString: String?
     var localVideoRelativePath: String?
     var localCoverRelativePath: String?
     var fileSizeBytes: Int64
@@ -133,6 +194,7 @@ final class DownloadedVideoRecord {
         state: DownloadTaskState = .queued,
         remoteVideoURLString: String,
         originalPageURLString: String? = nil,
+        directCoverURLString: String? = nil,
         localVideoRelativePath: String? = nil,
         localCoverRelativePath: String? = nil,
         fileSizeBytes: Int64 = 0,
@@ -149,6 +211,7 @@ final class DownloadedVideoRecord {
         self.stateRaw = state.rawValue
         self.remoteVideoURLString = remoteVideoURLString
         self.originalPageURLString = originalPageURLString
+        self.directCoverURLString = directCoverURLString
         self.localVideoRelativePath = localVideoRelativePath
         self.localCoverRelativePath = localCoverRelativePath
         self.fileSizeBytes = fileSizeBytes
@@ -176,8 +239,10 @@ final class DownloadedVideoRecord {
     }
 
     func toClipItem() -> ClipItem {
-        ClipItem(
+        let mappedSource: VideoSiteSource = (sourceKind == .pektino || clipID.hasPrefix("pektino:")) ? .pektino : .twiclip
+        return ClipItem(
             id: clipID,
+            source: mappedSource,
             rank: nil,
             likes: likes,
             sourceLikes: nil,
@@ -185,7 +250,10 @@ final class DownloadedVideoRecord {
             siteLikes: nil,
             views: views,
             durationSeconds: durationSeconds,
-            page: originalPageURLString
+            page: originalPageURLString,
+            directCoverURLString: directCoverURLString,
+            directVideoURLString: remoteVideoURLString,
+            directTweetURLString: originalPageURLString
         )
     }
 }

@@ -6,14 +6,17 @@ import Observation
 final class DiscoverViewModel {
     private let apiClient: TwiClipAPIServiceProtocol
 
+    var selectedSource: VideoSiteSource = .twiclip
     var selectedBoard: ClipBoard = .heat
     var selectedSort: ClipSortOption = .rank
     var selectedDuration: ClipDurationFilter = .any
     var selectedLikes: ClipLikesFilter = .any
+    var selectedCategoryCode: String = ""
     var searchText: String = ""
 
     private(set) var items: [ClipItem] = []
     private(set) var totalCount: Int = 0
+    private(set) var pektinoTags: [PektinoTag] = []
     private(set) var isLoadingInitial = false
     private(set) var isLoadingMore = false
     private(set) var errorMessage: String?
@@ -21,30 +24,63 @@ final class DiscoverViewModel {
     private var omittedClipIDs: Set<String> = []
     @ObservationIgnored private var healthCheckingIDs: Set<String> = []
     @ObservationIgnored private var nextOffset: Int = 0
+    @ObservationIgnored private var currentPage: Int = 1
     @ObservationIgnored private var hasMorePages = true
+    @ObservationIgnored private var hasLoadedPektinoTags = false
     @ObservationIgnored private var currentFetchTask: Task<Void, Never>?
 
     init(apiClient: TwiClipAPIServiceProtocol = TwiClipAPIClient.shared) {
         self.apiClient = apiClient
     }
 
+    var availableBoards: [ClipBoard] {
+        ClipBoard.boards(for: selectedSource)
+    }
+
     var visibleItems: [ClipItem] {
         items.filter { !omittedClipIDs.contains($0.id) }
     }
 
+    var selectedCategoryTitle: String {
+        guard !selectedCategoryCode.isEmpty else { return "全部分类" }
+        return pektinoTags.first(where: { $0.code == selectedCategoryCode })?.shortTitle ?? selectedCategoryCode
+    }
+
     var hasActiveFilters: Bool {
-        selectedDuration != .any || selectedLikes != .any || !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        selectedDuration != .any
+            || (selectedSource == .twiclip && selectedLikes != .any)
+            || (selectedSource == .pektino && !selectedCategoryCode.isEmpty)
+            || !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    func selectSource(_ source: VideoSiteSource) {
+        guard selectedSource != source else { return }
+        selectedSource = source
+
+        let validBoards = ClipBoard.boards(for: source)
+        if !validBoards.contains(selectedBoard) {
+            selectedBoard = .heat
+        }
+        selectedSort = selectedBoard.normalizedSort(selectedSort, for: source)
+        selectedCategoryCode = ""
+        searchText = ""
+        omittedClipIDs.removeAll()
+
+        if source == .pektino {
+            loadPektinoTagsIfNeeded()
+        }
+        reloadFeed()
     }
 
     func selectBoard(_ board: ClipBoard) {
-        guard selectedBoard != board else { return }
+        guard selectedBoard != board || board == .random else { return }
         selectedBoard = board
-        selectedSort = board.normalizedSort(selectedSort)
+        selectedSort = board.normalizedSort(selectedSort, for: selectedSource)
         reloadFeed()
     }
 
     func updateSort(_ sort: ClipSortOption) {
-        let normalized = selectedBoard.normalizedSort(sort)
+        let normalized = selectedBoard.normalizedSort(sort, for: selectedSource)
         guard selectedSort != normalized else { return }
         selectedSort = normalized
         reloadFeed()
@@ -62,6 +98,12 @@ final class DiscoverViewModel {
         reloadFeed()
     }
 
+    func updateCategory(_ code: String) {
+        guard selectedCategoryCode != code else { return }
+        selectedCategoryCode = code
+        reloadFeed()
+    }
+
     func applySearch() {
         reloadFeed()
     }
@@ -69,8 +111,9 @@ final class DiscoverViewModel {
     func resetFilters() {
         selectedDuration = .any
         selectedLikes = .any
+        selectedCategoryCode = ""
         searchText = ""
-        selectedSort = selectedBoard.defaultSort
+        selectedSort = selectedBoard.defaultSort(for: selectedSource)
         reloadFeed()
     }
 
@@ -81,30 +124,57 @@ final class DiscoverViewModel {
         }
     }
 
+    func loadPektinoTagsIfNeeded() {
+        guard !hasLoadedPektinoTags else { return }
+        hasLoadedPektinoTags = true
+        Task {
+            do {
+                let tags = try await apiClient.fetchPektinoTags()
+                self.pektinoTags = tags
+            } catch {
+                self.hasLoadedPektinoTags = false
+            }
+        }
+    }
+
     func loadFirstPage() async {
+        if selectedSource == .pektino {
+            loadPektinoTagsIfNeeded()
+        }
+
         isLoadingInitial = true
         errorMessage = nil
         nextOffset = 0
+        currentPage = 1
         hasMorePages = true
 
+        let activeSource = selectedSource
         let query = ClipFeedQuery(
+            source: activeSource,
             board: selectedBoard,
             searchQuery: searchText,
+            categoryCode: selectedCategoryCode,
             duration: selectedDuration,
             likes: selectedLikes,
-            sort: selectedBoard.normalizedSort(selectedSort),
-            offset: 0
+            sort: selectedBoard.normalizedSort(selectedSort, for: activeSource),
+            offset: 0,
+            page: 1
         )
 
         do {
             let response = try await apiClient.fetchClips(query: query)
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, selectedSource == activeSource else { return }
             self.items = response.items
             self.totalCount = response.total
             self.nextOffset = response.items.count
-            self.hasMorePages = !response.items.isEmpty && self.nextOffset < response.total
+            self.currentPage = 1
+            if let explicitHasNext = response.hasNextPage {
+                self.hasMorePages = explicitHasNext
+            } else {
+                self.hasMorePages = !response.items.isEmpty && self.nextOffset < response.total
+            }
         } catch {
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, selectedSource == activeSource else { return }
             self.errorMessage = error.localizedDescription
         }
 
@@ -128,18 +198,23 @@ final class DiscoverViewModel {
         isLoadingMore = true
         defer { isLoadingMore = false }
 
+        let activeSource = selectedSource
+        let targetPage = currentPage + 1
         let query = ClipFeedQuery(
+            source: activeSource,
             board: selectedBoard,
             searchQuery: searchText,
+            categoryCode: selectedCategoryCode,
             duration: selectedDuration,
             likes: selectedLikes,
-            sort: selectedBoard.normalizedSort(selectedSort),
-            offset: nextOffset
+            sort: selectedBoard.normalizedSort(selectedSort, for: activeSource),
+            offset: nextOffset,
+            page: targetPage
         )
 
         do {
             let response = try await apiClient.fetchClips(query: query)
-            guard !Task.isCancelled else { return visibleItems }
+            guard !Task.isCancelled, selectedSource == activeSource else { return visibleItems }
 
             if response.items.isEmpty {
                 hasMorePages = false
@@ -149,7 +224,12 @@ final class DiscoverViewModel {
                 items.append(contentsOf: uniqueNew)
                 totalCount = response.total
                 nextOffset += response.items.count
-                hasMorePages = nextOffset < response.total
+                currentPage = targetPage
+                if let explicitHasNext = response.hasNextPage {
+                    hasMorePages = explicitHasNext && !uniqueNew.isEmpty
+                } else {
+                    hasMorePages = nextOffset < response.total
+                }
             }
         } catch {
             // Keep existing items when pagination fails silently
@@ -158,24 +238,35 @@ final class DiscoverViewModel {
         return visibleItems
     }
 
-    /// Mirrors twiclip.app's broken cover handling: checks `/media/check/<id>` and omits dead/expired cards.
-    func handleCoverLoadError(for clipID: String, isDownloadedOffline: Bool) {
+    func handleCoverLoadError(for item: ClipItem, isDownloadedOffline: Bool) {
+        let clipID = item.id
         guard !isDownloadedOffline,
               !omittedClipIDs.contains(clipID),
               !healthCheckingIDs.contains(clipID) else {
             return
         }
 
-        healthCheckingIDs.insert(clipID)
-        Task {
-            defer { healthCheckingIDs.remove(clipID) }
-            do {
-                let health = try await apiClient.checkMediaHealth(clipID: clipID)
-                if health.isExpired {
-                    omittedClipIDs.insert(clipID)
+        switch item.source {
+        case .twiclip:
+            healthCheckingIDs.insert(clipID)
+            Task {
+                defer { healthCheckingIDs.remove(clipID) }
+                do {
+                    let health = try await apiClient.checkMediaHealth(clipID: clipID)
+                    if health.isExpired {
+                        omittedClipIDs.insert(clipID)
+                    }
+                } catch {
+                    // Keep card if network is temporarily offline
                 }
-            } catch {
-                // Keep card if network is temporarily offline
+            }
+
+        case .pektino:
+            omittedClipIDs.insert(clipID)
+            if let code = item.pektinoUrlCd {
+                Task {
+                    await apiClient.reportPektinoBroken(urlCd: code)
+                }
             }
         }
     }

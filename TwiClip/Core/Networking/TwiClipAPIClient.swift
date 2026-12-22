@@ -48,18 +48,27 @@ protocol TwiClipAPIServiceProtocol: Sendable {
         likes: ClipLikesFilter,
         offset: Int
     ) async throws -> ClipListResponse
+    func fetchPektinoTags() async throws -> [PektinoTag]
+    func fetchPektinoFavorites(numericIDs: [Int]) async throws -> [ClipItem]
     func checkMediaHealth(clipID: String) async throws -> MediaHealthResponse
-    func reportPlay(clipID: String) async
+    func reportPektinoBroken(urlCd: String) async
+    func reportPlay(clip: ClipItem) async
 }
 
 final class TwiClipAPIClient: TwiClipAPIServiceProtocol, Sendable {
     static let shared = TwiClipAPIClient()
 
     private let baseURL: URL
+    private let pektinoBaseURL: URL
     private let session: URLSession
 
-    init(baseURL: URL = TwiClipConstants.baseURL, session: URLSession? = nil) {
+    init(
+        baseURL: URL = TwiClipConstants.baseURL,
+        pektinoBaseURL: URL = TwiClipConstants.pektinoBaseURL,
+        session: URLSession? = nil
+    ) {
         self.baseURL = baseURL
+        self.pektinoBaseURL = pektinoBaseURL
         if let session {
             self.session = session
         } else {
@@ -76,13 +85,102 @@ final class TwiClipAPIClient: TwiClipAPIServiceProtocol, Sendable {
     }
 
     func fetchClips(query: ClipFeedQuery) async throws -> ClipListResponse {
-        guard let url = query.endpointURL(baseURL: baseURL) else {
+        switch query.source {
+        case .twiclip:
+            guard let url = query.endpointURL(baseURL: baseURL) else {
+                throw TwiClipAPIError.invalidEndpoint
+            }
+            var request = URLRequest(url: url)
+            request.httpMethod = "GET"
+            request.setValue(nil, forHTTPHeaderField: "Referer")
+            return try await performJSONRequest(request, decoding: ClipListResponse.self)
+
+        case .pektino:
+            return try await fetchPektinoClips(query: query)
+        }
+    }
+
+    private func fetchPektinoClips(query: ClipFeedQuery) async throws -> ClipListResponse {
+        let trimmedSearch = query.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedSearch.isEmpty {
+            let cleanCode = trimmedSearch.hasPrefix("pektino:")
+                ? String(trimmedSearch.dropFirst("pektino:".count))
+                : trimmedSearch
+            let encodedCode = cleanCode.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? cleanCode
+            var components = URLComponents(
+                url: pektinoBaseURL.appendingPathComponent("api/media/\(encodedCode)"),
+                resolvingAgainstBaseURL: false
+            )
+            components?.queryItems = [URLQueryItem(name: "relative", value: "false")]
+            guard let singleURL = components?.url else {
+                throw TwiClipAPIError.invalidEndpoint
+            }
+
+            var request = URLRequest(url: singleURL)
+            request.httpMethod = "GET"
+            request.setValue(nil, forHTTPHeaderField: "Referer")
+            do {
+                let dto = try await performJSONRequest(request, decoding: PektinoMediaDTO.self)
+                return ClipListResponse(total: 1, items: [dto.toClipItem(rank: 1)], hasNextPage: false)
+            } catch TwiClipAPIError.httpStatus(404) {
+                return ClipListResponse(total: 0, items: [], hasNextPage: false)
+            }
+        }
+
+        guard let url = query.pektinoEndpointURL(baseURL: pektinoBaseURL) else {
             throw TwiClipAPIError.invalidEndpoint
         }
         var request = URLRequest(url: url)
         request.httpMethod = "GET"
         request.setValue(nil, forHTTPHeaderField: "Referer")
-        return try await performJSONRequest(request, decoding: ClipListResponse.self)
+
+        let raw = try await performJSONRequest(request, decoding: PektinoMediaListResponse.self)
+        let baseRank = max(0, (raw.currentPage - 1) * raw.perPage)
+        let showsRank = query.board.showsRankBadge(for: .pektino)
+        let mapped = raw.items.enumerated().map { idx, dto in
+            dto.toClipItem(rank: showsRank ? (baseRank + idx + 1) : nil)
+        }
+        let hasMore = (query.board == .random)
+            ? !mapped.isEmpty
+            : (raw.currentPage < raw.lastPage && !mapped.isEmpty)
+        return ClipListResponse(total: raw.total, items: mapped, hasNextPage: hasMore)
+    }
+
+    func fetchPektinoTags() async throws -> [PektinoTag] {
+        let url = pektinoBaseURL.appendingPathComponent("api/tags")
+        var request = URLRequest(url: url)
+        request.httpMethod = "GET"
+        request.setValue(nil, forHTTPHeaderField: "Referer")
+        let allTags = try await performJSONRequest(request, decoding: [PektinoTag].self)
+        return allTags.filter { !$0.isLanguage && !$0.code.isEmpty }
+    }
+
+    func fetchPektinoFavorites(numericIDs: [Int]) async throws -> [ClipItem] {
+        guard !numericIDs.isEmpty else { return [] }
+        var components = URLComponents(
+            url: pektinoBaseURL.appendingPathComponent("api/media"),
+            resolvingAgainstBaseURL: false
+        )
+        let idsCSV = numericIDs.map(String.init).joined(separator: ",")
+        components?.queryItems = [
+            URLQueryItem(name: "range", value: "all"),
+            URLQueryItem(name: "page", value: "1"),
+            URLQueryItem(name: "per_page", value: String(max(50, numericIDs.count))),
+            URLQueryItem(name: "category", value: ""),
+            URLQueryItem(name: "ids", value: idsCSV),
+            URLQueryItem(name: "isFilteredOnly", value: "1"),
+            URLQueryItem(name: "sort", value: "favorite"),
+            URLQueryItem(name: "lang", value: "en")
+        ]
+        guard let url = components?.url else {
+            throw TwiClipAPIError.invalidEndpoint
+        }
+
+        var request = URLRequest(url: url)
+        request.httpMethod = "GET"
+        request.setValue(nil, forHTTPHeaderField: "Referer")
+        let raw = try await performJSONRequest(request, decoding: PektinoMediaListResponse.self)
+        return raw.items.map { $0.toClipItem(rank: nil) }
     }
 
     func fetchFavorites(
@@ -131,13 +229,24 @@ final class TwiClipAPIClient: TwiClipAPIServiceProtocol, Sendable {
         return try await performJSONRequest(request, decoding: MediaHealthResponse.self)
     }
 
-    func reportPlay(clipID: String) async {
+    func reportPektinoBroken(urlCd: String) async {
+        guard !urlCd.isEmpty else { return }
+        let encoded = urlCd.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? urlCd
+        let url = pektinoBaseURL.appendingPathComponent("api/media/\(encoded)/broken")
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue(nil, forHTTPHeaderField: "Referer")
+        _ = try? await session.data(for: request)
+    }
+
+    func reportPlay(clip: ClipItem) async {
+        guard clip.source == .twiclip else { return }
         let url = baseURL.appendingPathComponent("api/play")
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue(nil, forHTTPHeaderField: "Referer")
-        let payload = ["clip": clipID, "token": UUID().uuidString.lowercased()]
+        let payload = ["clip": clip.id, "token": UUID().uuidString.lowercased()]
         request.httpBody = try? JSONSerialization.data(withJSONObject: payload)
         _ = try? await session.data(for: request)
     }

@@ -4,6 +4,7 @@ import UIKit
 struct ClipGridCardView: View {
     let item: ClipItem
     var showsRank: Bool = true
+    var showsSourceBadge: Bool = false
     var isFavorited: Bool
     var downloadState: DownloadTaskState?
     var localCoverURL: URL? = nil
@@ -40,9 +41,19 @@ struct ClipGridCardView: View {
 
                     // Overlay Badges
                     VStack {
-                        HStack(alignment: .top) {
+                        HStack(alignment: .top, spacing: 6) {
                             if showsRank, let rankText = item.formattedRank {
                                 RankBadgeView(rank: item.rank ?? 999, text: rankText)
+                            } else if showsSourceBadge {
+                                Text(item.source.displayName)
+                                    .font(.system(size: 10, weight: .bold))
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 3)
+                                    .background(
+                                        item.source == .pektino ? Color.purple.opacity(0.75) : Color.blue.opacity(0.75),
+                                        in: Capsule()
+                                    )
                             }
                             Spacer()
                             if let downloadState {

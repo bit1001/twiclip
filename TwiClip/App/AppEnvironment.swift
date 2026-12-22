@@ -5,6 +5,10 @@ import SwiftUI
 @MainActor
 @Observable
 final class AppSettings {
+    var activeSource: VideoSiteSource {
+        didSet { UserDefaults.standard.set(activeSource.rawValue, forKey: "twiclip.activeSource") }
+    }
+
     var loopSingleClip: Bool {
         didSet { UserDefaults.standard.set(loopSingleClip, forKey: "twiclip.loopSingleClip") }
     }
@@ -19,6 +23,13 @@ final class AppSettings {
 
     init() {
         let defaults = UserDefaults.standard
+        if let rawSource = defaults.string(forKey: "twiclip.activeSource"),
+           let parsedSource = VideoSiteSource(rawValue: rawSource) {
+            self.activeSource = parsedSource
+        } else {
+            self.activeSource = .twiclip
+        }
+
         if defaults.object(forKey: "twiclip.loopSingleClip") == nil {
             self.loopSingleClip = true
         } else {

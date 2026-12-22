@@ -7,6 +7,7 @@ struct FavoritesView: View {
     @Environment(DownloadManager.self) private var downloadManager
     @Environment(ToastManager.self) private var toastManager
 
+    @State private var selectedSourceFilter: VideoSiteSource? = nil
     @State private var selectedSort: ClipSortOption = .rank
     @State private var selectedDuration: ClipDurationFilter = .any
     @State private var selectedLikes: ClipLikesFilter = .any
@@ -19,11 +20,16 @@ struct FavoritesView: View {
 
     private var filteredItems: [ClipItem] {
         favoritesStore.filteredClips(
+            sourceFilter: selectedSourceFilter,
             sort: selectedSort,
             duration: selectedDuration,
             likes: selectedLikes,
             searchQuery: searchText
         )
+    }
+
+    private var sourceFilterTitle: String {
+        selectedSourceFilter?.displayName ?? "全部来源"
     }
 
     var body: some View {
@@ -36,15 +42,16 @@ struct FavoritesView: View {
                     ContentUnavailableView {
                         Label("暂无收藏视频", systemImage: "heart.slash")
                     } description: {
-                        Text("在浏览榜单或全屏播放时点击心形按钮（或双击屏幕），即可将喜欢的视频离线记录在此处。")
+                        Text("在浏览 TwiClip 或 Pektino 榜单及全屏播放时点击心形按钮（或双击屏幕），即可将喜欢的视频离线记录在此处。")
                     }
                 } else if filteredItems.isEmpty {
                     ContentUnavailableView {
                         Label("没有符合筛选条件的收藏", systemImage: "line.3.horizontal.decrease.circle")
                     } description: {
-                        Text("尝试重置时长或点赞筛选条件")
+                        Text("尝试重置来源、时长或点赞筛选条件")
                     } actions: {
                         Button("重置筛选") {
+                            selectedSourceFilter = nil
                             selectedDuration = .any
                             selectedLikes = .any
                             searchText = ""
@@ -58,6 +65,7 @@ struct FavoritesView: View {
                                 ClipGridCardView(
                                     item: item,
                                     showsRank: false,
+                                    showsSourceBadge: true,
                                     isFavorited: true,
                                     downloadState: downloadManager.record(for: item.id)?.state,
                                     localCoverURL: downloadManager.localCoverFileURL(for: item.id),
@@ -87,7 +95,7 @@ struct FavoritesView: View {
             .background(Color(red: 0.047, green: 0.055, blue: 0.075))
             .navigationTitle("我的收藏 (\(favoritesStore.records.count))")
             .navigationBarTitleDisplayMode(.inline)
-            .searchable(text: $searchText, placement: .navigationBarDrawer(displayMode: .automatic), prompt: "搜索已收藏视频 ID")
+            .searchable(text: $searchText, placement: .navigationBarDrawer(displayMode: .automatic), prompt: "搜索收藏视频 ID 或作者")
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     if favoritesStore.isSyncing {
@@ -111,6 +119,38 @@ struct FavoritesView: View {
     private var filterBar: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
+                Menu {
+                    Button {
+                        selectedSourceFilter = nil
+                    } label: {
+                        HStack {
+                            Text("全部来源")
+                            if selectedSourceFilter == nil {
+                                Image(systemName: "checkmark")
+                            }
+                        }
+                    }
+
+                    ForEach(VideoSiteSource.allCases) { src in
+                        Button {
+                            selectedSourceFilter = src
+                        } label: {
+                            HStack {
+                                Text("\(src.displayName) (\(src.domainLabel))")
+                                if selectedSourceFilter == src {
+                                    Image(systemName: "checkmark")
+                                }
+                            }
+                        }
+                    }
+                } label: {
+                    FilterChipLabel(
+                        icon: "globe",
+                        title: sourceFilterTitle,
+                        isActive: selectedSourceFilter != nil
+                    )
+                }
+
                 Menu {
                     ForEach([ClipSortOption.rank, .likes, .views, .duration]) { opt in
                         Button {

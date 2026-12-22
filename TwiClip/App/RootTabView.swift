@@ -19,11 +19,11 @@ struct RootTabView: View {
         ZStack(alignment: .top) {
             TabView(selection: $selectedTab) {
                 DiscoverView(
-                    onSelectClip: { clips, selected, loadMore in
+                    onSelectClip: { clips, selected, feedTitle, loadMore in
                         playerContext = PlayerPresentationContext(
                             clips: clips,
                             initialClipID: selected.id,
-                            title: "榜单播放",
+                            title: feedTitle,
                             onReachEnd: loadMore
                         )
                     },

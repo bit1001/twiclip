@@ -144,13 +144,22 @@ final class DownloadManager {
             return existing
         }
 
+        let kind: DownloadSourceKind = (item.source == .pektino) ? .pektino : .twiclip
+        let title: String
+        if let author = item.authorHandle, !author.isEmpty {
+            title = "@\(author) · \(item.displayShortID)"
+        } else {
+            title = "\(item.source.displayName) #\(item.displayShortID)"
+        }
+
         let newRecord = DownloadedVideoRecord(
             clipID: item.id,
-            titleLabel: "视频 #\(item.id.prefix(12))",
-            sourceKind: .twiclip,
+            titleLabel: title,
+            sourceKind: kind,
             state: .queued,
             remoteVideoURLString: item.downloadURL.absoluteString,
-            originalPageURLString: item.page ?? item.tweetRedirectURL.absoluteString,
+            originalPageURLString: item.tweetRedirectURL.absoluteString,
+            directCoverURLString: item.directCoverURLString,
             durationSeconds: item.durationSeconds,
             likes: item.likes,
             views: item.views

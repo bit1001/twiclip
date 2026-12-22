@@ -2,8 +2,115 @@ import Foundation
 
 enum TwiClipConstants {
     static let baseURL = URL(string: "https://twiclip.app")!
+    static let pektinoBaseURL = URL(string: "https://pektino.com")!
     static let pageSize = 40
     static let userAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148"
+}
+
+// MARK: - Video Site Source
+
+enum VideoSiteSource: String, CaseIterable, Identifiable, Codable, Sendable {
+    case twiclip = "twiclip"
+    case pektino = "pektino"
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .twiclip: return "TwiClip"
+        case .pektino: return "Pektino"
+        }
+    }
+
+    var domainLabel: String {
+        switch self {
+        case .twiclip: return "twiclip.app"
+        case .pektino: return "pektino.com/en"
+        }
+    }
+
+    var badgeIcon: String {
+        switch self {
+        case .twiclip: return "bolt.horizontal.circle.fill"
+        case .pektino: return "globe.americas.fill"
+        }
+    }
+
+    var baseURL: URL {
+        switch self {
+        case .twiclip: return TwiClipConstants.baseURL
+        case .pektino: return TwiClipConstants.pektinoBaseURL
+        }
+    }
+}
+
+// MARK: - Pektino Category Tag
+
+struct PektinoTag: Codable, Identifiable, Hashable, Sendable {
+    let id: Int
+    let code: String
+    let name: String
+    let isLanguage: Bool
+    let nameEn: String?
+    let nameZhCn: String?
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case code
+        case name
+        case isLanguage = "is_language"
+        case nameEn = "name_en"
+        case nameZhCn = "name_zh_cn"
+    }
+
+    init(
+        id: Int,
+        code: String,
+        name: String,
+        isLanguage: Bool = false,
+        nameEn: String? = nil,
+        nameZhCn: String? = nil
+    ) {
+        self.id = id
+        self.code = code
+        self.name = name
+        self.isLanguage = isLanguage
+        self.nameEn = nameEn
+        self.nameZhCn = nameZhCn
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try container.decode(Int.self, forKey: .id)
+        self.code = try container.decodeIfPresent(String.self, forKey: .code) ?? ""
+        self.name = try container.decodeIfPresent(String.self, forKey: .name) ?? ""
+        self.isLanguage = try container.decodeIfPresent(Bool.self, forKey: .isLanguage) ?? false
+        self.nameEn = try container.decodeIfPresent(String.self, forKey: .nameEn)
+        self.nameZhCn = try container.decodeIfPresent(String.self, forKey: .nameZhCn)
+    }
+
+    var displayTitle: String {
+        if let zh = nameZhCn?.trimmingCharacters(in: .whitespacesAndNewlines), !zh.isEmpty {
+            if let en = nameEn?.trimmingCharacters(in: .whitespacesAndNewlines), !en.isEmpty, en.lowercased() != zh.lowercased() {
+                return "\(zh) · \(en)"
+            }
+            return zh
+        }
+        if let en = nameEn?.trimmingCharacters(in: .whitespacesAndNewlines), !en.isEmpty {
+            return en
+        }
+        return name.isEmpty ? code : name
+    }
+
+    var shortTitle: String {
+        if let zh = nameZhCn?.trimmingCharacters(in: .whitespacesAndNewlines), !zh.isEmpty {
+            return zh
+        }
+        if let en = nameEn?.trimmingCharacters(in: .whitespacesAndNewlines), !en.isEmpty {
+            return en
+        }
+        return name.isEmpty ? code : name
+    }
 }
 
 // MARK: - Ranking Boards
@@ -14,18 +121,43 @@ enum ClipBoard: String, CaseIterable, Identifiable, Codable, Sendable {
     case day7 = "7d"
     case day30 = "30d"
     case realtime = "realtime"
+    case treasure = "treasure"
+    case random = "random"
     case all = "all"
 
     var id: String { rawValue }
 
+    static func boards(for source: VideoSiteSource) -> [ClipBoard] {
+        switch source {
+        case .twiclip:
+            return [.heat, .day1, .day7, .day30, .realtime, .all]
+        case .pektino:
+            return [.heat, .day1, .day7, .day30, .treasure, .random, .all]
+        }
+    }
+
     var title: String {
+        title(for: .twiclip)
+    }
+
+    func title(for source: VideoSiteSource) -> String {
         switch self {
-        case .heat: return "热门"
-        case .day1: return "24小时"
-        case .day7: return "7天"
-        case .day30: return "30天"
-        case .realtime: return "最新"
-        case .all: return "全部"
+        case .heat:
+            return source == .pektino ? "趋势" : "热门"
+        case .day1:
+            return "24小时"
+        case .day7:
+            return "7天"
+        case .day30:
+            return "30天"
+        case .realtime:
+            return "最新"
+        case .treasure:
+            return "宝藏"
+        case .random:
+            return "随机"
+        case .all:
+            return "全部"
         }
     }
 
@@ -36,43 +168,94 @@ enum ClipBoard: String, CaseIterable, Identifiable, Codable, Sendable {
         case .day7: return "calendar"
         case .day30: return "calendar.badge.clock"
         case .realtime: return "bolt.fill"
+        case .treasure: return "sparkles"
+        case .random: return "shuffle"
         case .all: return "square.grid.2x2.fill"
         }
     }
 
-    /// On the `heat` board, twiclip.app locks sorting to `rank`.
-    var isSortLocked: Bool {
-        self == .heat
-    }
-
-    /// Rank badge is displayed on all ranking boards except `all`.
-    var showsRankBadge: Bool {
-        self != .all
-    }
-
-    /// Available sort options aligned with twiclip.app's board rules.
-    var availableSorts: [ClipSortOption] {
+    var pektinoRangeValue: String {
         switch self {
-        case .heat:
-            return [.rank]
-        case .day1, .day7, .day30:
+        case .heat: return "trending"
+        case .day1: return "timely"
+        case .day7: return "weekly"
+        case .day30: return "monthly"
+        case .treasure: return "treasure"
+        case .random: return "random"
+        case .realtime, .all: return "all"
+        }
+    }
+
+    var isSortLocked: Bool {
+        isSortLocked(for: .twiclip)
+    }
+
+    func isSortLocked(for source: VideoSiteSource) -> Bool {
+        switch source {
+        case .twiclip:
+            return self == .heat
+        case .pektino:
+            return self == .heat || self == .treasure || self == .random
+        }
+    }
+
+    var showsRankBadge: Bool {
+        showsRankBadge(for: .twiclip)
+    }
+
+    func showsRankBadge(for source: VideoSiteSource) -> Bool {
+        switch source {
+        case .twiclip:
+            return self != .all
+        case .pektino:
+            return self != .all && self != .random
+        }
+    }
+
+    var availableSorts: [ClipSortOption] {
+        availableSorts(for: .twiclip)
+    }
+
+    func availableSorts(for source: VideoSiteSource) -> [ClipSortOption] {
+        switch source {
+        case .twiclip:
+            switch self {
+            case .heat:
+                return [.rank]
+            case .day1, .day7, .day30:
+                return [.likes, .views, .duration, .recent]
+            case .realtime, .all, .treasure, .random:
+                return [.rank, .likes, .views, .duration, .recent]
+            }
+        case .pektino:
+            if isSortLocked(for: .pektino) {
+                return [.rank]
+            }
             return [.likes, .views, .duration, .recent]
-        case .realtime, .all:
-            return [.rank, .likes, .views, .duration, .recent]
         }
     }
 
     var defaultSort: ClipSortOption {
-        switch self {
-        case .heat, .realtime, .all:
-            return .rank
-        case .day1, .day7, .day30:
-            return .likes
+        defaultSort(for: .twiclip)
+    }
+
+    func defaultSort(for source: VideoSiteSource) -> ClipSortOption {
+        switch source {
+        case .twiclip:
+            switch self {
+            case .heat, .realtime, .all, .treasure, .random:
+                return .rank
+            case .day1, .day7, .day30:
+                return .likes
+            }
+        case .pektino:
+            return isSortLocked(for: .pektino) ? .rank : .likes
         }
     }
 
-    func normalizedSort(_ current: ClipSortOption) -> ClipSortOption {
-        availableSorts.contains(current) ? current : defaultSort
+    func normalizedSort(_ current: ClipSortOption, for source: VideoSiteSource = .twiclip) -> ClipSortOption {
+        let options = availableSorts(for: source)
+        return options.contains(current) ? current : defaultSort(for: source)
     }
 }
 
@@ -87,13 +270,28 @@ enum ClipSortOption: String, CaseIterable, Identifiable, Codable, Sendable {
 
     var id: String { rawValue }
 
-    func displayTitle(for board: ClipBoard = .all, isFavorites: Bool = false) -> String {
+    var pektinoSortValue: String {
+        switch self {
+        case .rank, .likes:
+            return "favorite"
+        case .views:
+            return "pv"
+        case .duration:
+            return "time"
+        case .recent:
+            return "created"
+        }
+    }
+
+    func displayTitle(for board: ClipBoard = .all, source: VideoSiteSource = .twiclip, isFavorites: Bool = false) -> String {
         switch self {
         case .rank:
             if isFavorites { return "最近收藏" }
             switch board {
             case .heat: return "热度飙升"
             case .realtime: return "最新上架"
+            case .treasure: return "精选推荐"
+            case .random: return "随机推荐"
             case .all: return "默认目录"
             default: return "综合排行"
             }
@@ -127,6 +325,17 @@ enum ClipDurationFilter: String, CaseIterable, Identifiable, Codable, Sendable {
         case .m15To30: return "15–30 分钟"
         case .m30To60: return "30–60 分钟"
         case .over60m: return "1 小时+"
+        }
+    }
+
+    var pektinoTimeBounds: (minTime: Int, maxTime: Int) {
+        switch self {
+        case .any: return (0, 0)
+        case .upTo5m: return (0, 300)
+        case .m5To15: return (300, 900)
+        case .m15To30: return (900, 1800)
+        case .m30To60: return (1800, 3600)
+        case .over60m: return (3600, 0)
         }
     }
 
@@ -173,21 +382,28 @@ enum ClipLikesFilter: Int, CaseIterable, Identifiable, Codable, Sendable {
 // MARK: - Feed Query
 
 struct ClipFeedQuery: Equatable, Sendable {
+    var source: VideoSiteSource = .twiclip
     var board: ClipBoard = .heat
     var searchQuery: String = ""
+    var categoryCode: String = ""
     var duration: ClipDurationFilter = .any
     var likes: ClipLikesFilter = .any
     var sort: ClipSortOption = .rank
     var offset: Int = 0
+    var page: Int = 1
 
     var effectiveSort: ClipSortOption {
-        board.normalizedSort(sort)
+        board.normalizedSort(sort, for: source)
     }
 
     var hasActiveFilters: Bool {
-        duration != .any || likes != .any || !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        duration != .any
+            || (source == .twiclip && likes != .any)
+            || (source == .pektino && !categoryCode.isEmpty)
+            || !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
+    /// Builds twiclip.app `/api/clips` endpoint URL.
     func endpointURL(baseURL: URL = TwiClipConstants.baseURL) -> URL? {
         var components = URLComponents(url: baseURL.appendingPathComponent("api/clips"), resolvingAgainstBaseURL: false)
         let trimmedQuery = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -201,6 +417,30 @@ struct ClipFeedQuery: Equatable, Sendable {
         ]
         return components?.url
     }
+
+    /// Builds pektino.com `/api/media` endpoint URL.
+    func pektinoEndpointURL(baseURL: URL = TwiClipConstants.pektinoBaseURL) -> URL? {
+        var components = URLComponents(url: baseURL.appendingPathComponent("api/media"), resolvingAgainstBaseURL: false)
+        let bounds = duration.pektinoTimeBounds
+        var items: [URLQueryItem] = [
+            URLQueryItem(name: "range", value: board.pektinoRangeValue),
+            URLQueryItem(name: "page", value: String(max(1, page))),
+            URLQueryItem(name: "per_page", value: String(TwiClipConstants.pageSize)),
+            URLQueryItem(name: "category", value: categoryCode),
+            URLQueryItem(name: "ids", value: ""),
+            URLQueryItem(name: "isFilteredOnly", value: "0"),
+            URLQueryItem(name: "sort", value: effectiveSort.pektinoSortValue)
+        ]
+        if bounds.minTime > 0 {
+            items.append(URLQueryItem(name: "min_time", value: String(bounds.minTime)))
+        }
+        if bounds.maxTime > 0 {
+            items.append(URLQueryItem(name: "max_time", value: String(bounds.maxTime)))
+        }
+        items.append(URLQueryItem(name: "lang", value: "en"))
+        components?.queryItems = items
+        return components?.url
+    }
 }
 
 // MARK: - API Models
@@ -208,21 +448,31 @@ struct ClipFeedQuery: Equatable, Sendable {
 struct ClipListResponse: Codable, Equatable, Sendable {
     let total: Int
     let items: [ClipItem]
+    let hasNextPage: Bool?
 
-    init(total: Int, items: [ClipItem]) {
+    init(total: Int, items: [ClipItem], hasNextPage: Bool? = nil) {
         self.total = total
         self.items = items
+        self.hasNextPage = hasNextPage
     }
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         self.total = try container.decodeIfPresent(Int.self, forKey: .total) ?? 0
         self.items = try container.decodeIfPresent([ClipItem].self, forKey: .items) ?? []
+        self.hasNextPage = nil
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case total
+        case items
     }
 }
 
 struct ClipItem: Codable, Identifiable, Hashable, Sendable {
     let id: String
+    let source: VideoSiteSource
+    let remoteNumericID: Int?
     let rank: Int?
     let likes: Int
     let sourceLikes: Int?
@@ -231,9 +481,15 @@ struct ClipItem: Codable, Identifiable, Hashable, Sendable {
     let views: Int
     let durationSeconds: Double?
     let page: String?
+    let directCoverURLString: String?
+    let directVideoURLString: String?
+    let directTweetURLString: String?
+    let authorHandle: String?
 
     enum CodingKeys: String, CodingKey {
         case id
+        case source
+        case remoteNumericID
         case rank
         case likes
         case sourceLikes = "source_likes"
@@ -242,10 +498,16 @@ struct ClipItem: Codable, Identifiable, Hashable, Sendable {
         case views
         case durationSeconds = "duration_seconds"
         case page
+        case directCoverURLString
+        case directVideoURLString
+        case directTweetURLString
+        case authorHandle
     }
 
     init(
         id: String,
+        source: VideoSiteSource = .twiclip,
+        remoteNumericID: Int? = nil,
         rank: Int? = nil,
         likes: Int = 0,
         sourceLikes: Int? = nil,
@@ -253,9 +515,15 @@ struct ClipItem: Codable, Identifiable, Hashable, Sendable {
         siteLikes: Int? = nil,
         views: Int = 0,
         durationSeconds: Double? = nil,
-        page: String? = nil
+        page: String? = nil,
+        directCoverURLString: String? = nil,
+        directVideoURLString: String? = nil,
+        directTweetURLString: String? = nil,
+        authorHandle: String? = nil
     ) {
         self.id = id
+        self.source = source
+        self.remoteNumericID = remoteNumericID
         self.rank = rank
         self.likes = likes
         self.sourceLikes = sourceLikes
@@ -264,11 +532,17 @@ struct ClipItem: Codable, Identifiable, Hashable, Sendable {
         self.views = views
         self.durationSeconds = durationSeconds
         self.page = page
+        self.directCoverURLString = directCoverURLString
+        self.directVideoURLString = directVideoURLString
+        self.directTweetURLString = directTweetURLString
+        self.authorHandle = authorHandle
     }
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         self.id = try container.decode(String.self, forKey: .id)
+        self.source = try container.decodeIfPresent(VideoSiteSource.self, forKey: .source) ?? .twiclip
+        self.remoteNumericID = try container.decodeIfPresent(Int.self, forKey: .remoteNumericID)
         self.rank = try container.decodeIfPresent(Int.self, forKey: .rank)
         self.likes = try container.decodeIfPresent(Int.self, forKey: .likes) ?? 0
         self.sourceLikes = try container.decodeIfPresent(Int.self, forKey: .sourceLikes)
@@ -277,21 +551,50 @@ struct ClipItem: Codable, Identifiable, Hashable, Sendable {
         self.views = try container.decodeIfPresent(Int.self, forKey: .views) ?? 0
         self.durationSeconds = try container.decodeIfPresent(Double.self, forKey: .durationSeconds)
         self.page = try container.decodeIfPresent(String.self, forKey: .page)
+        self.directCoverURLString = try container.decodeIfPresent(String.self, forKey: .directCoverURLString)
+        self.directVideoURLString = try container.decodeIfPresent(String.self, forKey: .directVideoURLString)
+        self.directTweetURLString = try container.decodeIfPresent(String.self, forKey: .directTweetURLString)
+        self.authorHandle = try container.decodeIfPresent(String.self, forKey: .authorHandle)
     }
 
     private var encodedID: String {
         id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
     }
 
+    /// Raw url_cd when clip originates from Pektino (`pektino:<url_cd>`).
+    var pektinoUrlCd: String? {
+        guard source == .pektino else { return nil }
+        if id.hasPrefix("pektino:") {
+            return String(id.dropFirst("pektino:".count))
+        }
+        return id
+    }
+
+    var displayShortID: String {
+        if let code = pektinoUrlCd {
+            return code
+        }
+        return String(id.prefix(14))
+    }
+
     var coverURL: URL {
-        TwiClipConstants.baseURL.appendingPathComponent("media/cover/\(encodedID)")
+        if let s = directCoverURLString, let direct = URL(string: s) {
+            return direct
+        }
+        return TwiClipConstants.baseURL.appendingPathComponent("media/cover/\(encodedID)")
     }
 
     var streamURL: URL {
-        TwiClipConstants.baseURL.appendingPathComponent("media/video/\(encodedID)")
+        if let s = directVideoURLString, let direct = URL(string: s) {
+            return direct
+        }
+        return TwiClipConstants.baseURL.appendingPathComponent("media/video/\(encodedID)")
     }
 
     var downloadURL: URL {
+        if let s = directVideoURLString, let direct = URL(string: s) {
+            return direct
+        }
         var components = URLComponents(
             url: TwiClipConstants.baseURL.appendingPathComponent("media/video/\(encodedID)"),
             resolvingAgainstBaseURL: false
@@ -305,7 +608,13 @@ struct ClipItem: Codable, Identifiable, Hashable, Sendable {
     }
 
     var tweetRedirectURL: URL {
-        TwiClipConstants.baseURL.appendingPathComponent("tweet/\(encodedID)")
+        if let s = directTweetURLString, !s.isEmpty, let direct = URL(string: s) {
+            return direct
+        }
+        if let p = page, !p.isEmpty, let pageURL = URL(string: p) {
+            return pageURL
+        }
+        return TwiClipConstants.baseURL.appendingPathComponent("tweet/\(encodedID)")
     }
 
     var formattedDuration: String {
@@ -357,5 +666,111 @@ struct MediaHealthResponse: Codable, Equatable, Sendable {
 
     var isExpired: Bool {
         status.lowercased() == "expired"
+    }
+}
+
+// MARK: - Pektino Wire DTOs
+
+struct PektinoMediaListResponse: Decodable, Sendable {
+    let items: [PektinoMediaDTO]
+    let currentPage: Int
+    let lastPage: Int
+    let total: Int
+    let perPage: Int
+
+    enum CodingKeys: String, CodingKey {
+        case items
+        case currentPage
+        case lastPage
+        case total
+        case perPage
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.items = try container.decodeIfPresent([PektinoMediaDTO].self, forKey: .items) ?? []
+        self.currentPage = try container.decodeIfPresent(Int.self, forKey: .currentPage) ?? 1
+        self.lastPage = try container.decodeIfPresent(Int.self, forKey: .lastPage) ?? 1
+        self.total = try container.decodeIfPresent(Int.self, forKey: .total) ?? 0
+        self.perPage = try container.decodeIfPresent(Int.self, forKey: .perPage) ?? TwiClipConstants.pageSize
+    }
+}
+
+struct PektinoMediaDTO: Decodable, Sendable {
+    let id: Int
+    let urlCd: String
+    let url: String
+    let time: Double?
+    let thumbnail: String?
+    let pv: Int
+    let favorite: Int
+    let tweetURL: String?
+    let tweetAccount: String?
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case urlCd = "url_cd"
+        case url
+        case time
+        case thumbnail
+        case pv
+        case favorite
+        case tweetURL = "tweet_url"
+        case tweetAccount = "tweet_account"
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try container.decodeIfPresent(Int.self, forKey: .id) ?? 0
+        self.urlCd = try container.decode(String.self, forKey: .urlCd)
+        self.url = try container.decode(String.self, forKey: .url)
+        if let doubleTime = try? container.decodeIfPresent(Double.self, forKey: .time) {
+            self.time = doubleTime
+        } else if let strTime = try? container.decodeIfPresent(String.self, forKey: .time) {
+            self.time = Double(strTime)
+        } else {
+            self.time = nil
+        }
+        self.thumbnail = try container.decodeIfPresent(String.self, forKey: .thumbnail)
+        self.pv = Self.decodeFlexibleInt(from: container, forKey: .pv)
+        self.favorite = Self.decodeFlexibleInt(from: container, forKey: .favorite)
+        self.tweetURL = try container.decodeIfPresent(String.self, forKey: .tweetURL)
+        self.tweetAccount = try container.decodeIfPresent(String.self, forKey: .tweetAccount)
+    }
+
+    private static func decodeFlexibleInt(
+        from container: KeyedDecodingContainer<CodingKeys>,
+        forKey key: CodingKeys
+    ) -> Int {
+        if let intVal = try? container.decodeIfPresent(Int.self, forKey: key) {
+            return intVal
+        }
+        if let strVal = try? container.decodeIfPresent(String.self, forKey: key),
+           let parsed = Int(strVal.trimmingCharacters(in: .whitespacesAndNewlines)) {
+            return parsed
+        }
+        return 0
+    }
+
+    func toClipItem(rank: Int? = nil) -> ClipItem {
+        let moviePage = "https://pektino.com/en/movie/\(urlCd)"
+        let cleanAccount = tweetAccount?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return ClipItem(
+            id: "pektino:\(urlCd)",
+            source: .pektino,
+            remoteNumericID: id > 0 ? id : nil,
+            rank: rank,
+            likes: favorite,
+            sourceLikes: nil,
+            estimatedLikes: nil,
+            siteLikes: favorite,
+            views: pv,
+            durationSeconds: time,
+            page: moviePage,
+            directCoverURLString: thumbnail,
+            directVideoURLString: url,
+            directTweetURLString: (tweetURL?.isEmpty == false) ? tweetURL : moviePage,
+            authorHandle: (cleanAccount?.isEmpty == false) ? cleanAccount : nil
+        )
     }
 }

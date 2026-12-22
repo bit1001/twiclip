@@ -91,9 +91,9 @@ jobs:
           if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
             TAG_NAME="${GITHUB_REF#refs/tags/}"
           else
-            TAG_NAME="v1.0.${GITHUB_RUN_NUMBER}"
+            TAG_NAME="v1.1.${GITHUB_RUN_NUMBER}"
           fi
-          NOTES="TwiClip iOS 原生客户端自动构建版本（Unsigned IPA）。可使用 AltStore / SideStore / Sideloadly / Feather / TrollStore 安装至 iPhone 或 iPad。"
+          NOTES="TwiClip iOS 原生客户端自动构建版本（支持 TwiClip 与 Pektino 双视频站一键切换、分类筛选、离线下载与收藏，Unsigned IPA）。可使用 AltStore / SideStore / Sideloadly / Feather / TrollStore 安装至 iPhone 或 iPad。"
           if gh release view "$TAG_NAME" >/dev/null 2>&1; then
             gh release upload "$TAG_NAME" TwiClip-unsigned.ipa --clobber
           else

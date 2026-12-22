@@ -231,11 +231,25 @@ struct ImmersivePlayerView: View {
                         .background(Color.yellow, in: Capsule())
                 }
 
+                Text(clip.source.displayName)
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(clip.source == .pektino ? Color.purple.opacity(0.75) : Color.blue.opacity(0.75), in: Capsule())
+
+                if let author = clip.authorHandle, !author.isEmpty {
+                    Text("@\(author)")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.cyan)
+                        .lineLimit(1)
+                }
+
                 Label("\(clip.formattedViews) 播放", systemImage: "play.fill")
                     .font(.caption.weight(.medium))
                     .foregroundStyle(.white.opacity(0.88))
 
-                Text("ID: \(clip.id.prefix(14))")
+                Text("ID: \(clip.displayShortID)")
                     .font(.caption2)
                     .foregroundStyle(.white.opacity(0.6))
                     .lineLimit(1)

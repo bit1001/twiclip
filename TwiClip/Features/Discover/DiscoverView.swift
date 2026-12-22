@@ -1,15 +1,18 @@
 import SwiftUI
+import UIKit
 
 struct DiscoverView: View {
-    var onSelectClip: (_ clips: [ClipItem], _ selected: ClipItem, _ onReachEnd: (() async -> [ClipItem])?) -> Void
+    var onSelectClip: (_ clips: [ClipItem], _ selected: ClipItem, _ feedTitle: String, _ onReachEnd: (() async -> [ClipItem])?) -> Void
     var onOpenTweetExtractor: () -> Void
 
     @Environment(FavoritesStore.self) private var favoritesStore
     @Environment(DownloadManager.self) private var downloadManager
+    @Environment(AppSettings.self) private var appSettings
     @Environment(ToastManager.self) private var toastManager
 
     @State private var viewModel = DiscoverViewModel()
     @State private var showSearchField = false
+    @State private var didSyncInitialSource = false
 
     private let gridColumns = [
         GridItem(.flexible(), spacing: 10),
@@ -32,7 +35,6 @@ struct DiscoverView: View {
                 contentArea
             }
             .background(Color(red: 0.047, green: 0.055, blue: 0.075))
-            .navigationTitle("TwiClip")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
@@ -41,6 +43,10 @@ struct DiscoverView: View {
                             .font(.caption.weight(.medium))
                             .foregroundStyle(.secondary)
                     }
+                }
+
+                ToolbarItem(placement: .principal) {
+                    sourceSwitcherPill
                 }
 
                 ToolbarItemGroup(placement: .topBarTrailing) {
@@ -60,11 +66,56 @@ struct DiscoverView: View {
                 }
             }
             .task {
+                if !didSyncInitialSource {
+                    didSyncInitialSource = true
+                    viewModel.selectedSource = appSettings.activeSource
+                    viewModel.selectedSort = viewModel.selectedBoard.defaultSort(for: appSettings.activeSource)
+                }
                 if viewModel.items.isEmpty {
                     await viewModel.loadFirstPage()
                 }
             }
+            .onChange(of: appSettings.activeSource) { _, newSource in
+                if viewModel.selectedSource != newSource {
+                    viewModel.selectSource(newSource)
+                }
+            }
         }
+    }
+
+    // MARK: - Top Source Switcher
+
+    private var sourceSwitcherPill: some View {
+        HStack(spacing: 3) {
+            ForEach(VideoSiteSource.allCases) { source in
+                let isSelected = viewModel.selectedSource == source
+                Button {
+                    guard !isSelected else { return }
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    withAnimation(.snappy(duration: 0.24)) {
+                        appSettings.activeSource = source
+                        viewModel.selectSource(source)
+                    }
+                } label: {
+                    Text(source.displayName)
+                        .font(.caption.weight(isSelected ? .bold : .medium))
+                        .foregroundStyle(isSelected ? .white : .secondary)
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 5)
+                        .background(
+                            isSelected ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(Color.clear),
+                            in: Capsule()
+                        )
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(3)
+        .background(.white.opacity(0.09), in: Capsule())
+        .overlay(
+            Capsule()
+                .strokeBorder(.white.opacity(0.12), lineWidth: 0.8)
+        )
     }
 
     // MARK: - Subviews
@@ -72,7 +123,7 @@ struct DiscoverView: View {
     private var boardTabsBar: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
-                ForEach(ClipBoard.allCases) { board in
+                ForEach(viewModel.availableBoards) { board in
                     let isSelected = viewModel.selectedBoard == board
                     Button {
                         viewModel.selectBoard(board)
@@ -80,7 +131,7 @@ struct DiscoverView: View {
                         HStack(spacing: 5) {
                             Image(systemName: board.iconName)
                                 .font(.system(size: 12, weight: .semibold))
-                            Text(board.title)
+                            Text(board.title(for: viewModel.selectedSource))
                                 .font(.subheadline.weight(isSelected ? .bold : .medium))
                         }
                         .foregroundStyle(isSelected ? .white : .secondary)
@@ -102,24 +153,29 @@ struct DiscoverView: View {
     }
 
     private var filterToolbar: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
+        let source = viewModel.selectedSource
+
+        return ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
-                // Sort Menu (locked on Hot board)
-                if viewModel.selectedBoard.isSortLocked {
-                    Label(viewModel.selectedSort.displayTitle(for: viewModel.selectedBoard), systemImage: "flame")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.orange)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .background(Color.orange.opacity(0.14), in: Capsule())
+                // Sort Menu
+                if viewModel.selectedBoard.isSortLocked(for: source) {
+                    Label(
+                        viewModel.selectedSort.displayTitle(for: viewModel.selectedBoard, source: source),
+                        systemImage: viewModel.selectedBoard.iconName
+                    )
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.orange)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(Color.orange.opacity(0.14), in: Capsule())
                 } else {
                     Menu {
-                        ForEach(viewModel.selectedBoard.availableSorts) { option in
+                        ForEach(viewModel.selectedBoard.availableSorts(for: source)) { option in
                             Button {
                                 viewModel.updateSort(option)
                             } label: {
                                 HStack {
-                                    Text(option.displayTitle(for: viewModel.selectedBoard))
+                                    Text(option.displayTitle(for: viewModel.selectedBoard, source: source))
                                     if viewModel.selectedSort == option {
                                         Image(systemName: "checkmark")
                                     }
@@ -129,8 +185,46 @@ struct DiscoverView: View {
                     } label: {
                         FilterChipLabel(
                             icon: "arrow.up.arrow.down",
-                            title: viewModel.selectedSort.displayTitle(for: viewModel.selectedBoard),
-                            isActive: viewModel.selectedSort != viewModel.selectedBoard.defaultSort
+                            title: viewModel.selectedSort.displayTitle(for: viewModel.selectedBoard, source: source),
+                            isActive: viewModel.selectedSort != viewModel.selectedBoard.defaultSort(for: source)
+                        )
+                    }
+                }
+
+                // Pektino Category Tag Menu
+                if source == .pektino {
+                    Menu {
+                        Button {
+                            viewModel.updateCategory("")
+                        } label: {
+                            HStack {
+                                Text("全部分类")
+                                if viewModel.selectedCategoryCode.isEmpty {
+                                    Image(systemName: "checkmark")
+                                }
+                            }
+                        }
+
+                        if !viewModel.pektinoTags.isEmpty {
+                            Divider()
+                            ForEach(viewModel.pektinoTags) { tag in
+                                Button {
+                                    viewModel.updateCategory(tag.code)
+                                } label: {
+                                    HStack {
+                                        Text(tag.displayTitle)
+                                        if viewModel.selectedCategoryCode == tag.code {
+                                            Image(systemName: "checkmark")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } label: {
+                        FilterChipLabel(
+                            icon: "tag",
+                            title: viewModel.selectedCategoryTitle,
+                            isActive: !viewModel.selectedCategoryCode.isEmpty
                         )
                     }
                 }
@@ -157,26 +251,28 @@ struct DiscoverView: View {
                     )
                 }
 
-                // Likes Menu
-                Menu {
-                    ForEach(ClipLikesFilter.allCases) { likeOpt in
-                        Button {
-                            viewModel.updateLikes(likeOpt)
-                        } label: {
-                            HStack {
-                                Text(likeOpt.title)
-                                if viewModel.selectedLikes == likeOpt {
-                                    Image(systemName: "checkmark")
+                // Likes Menu (TwiClip specific server filter)
+                if source == .twiclip {
+                    Menu {
+                        ForEach(ClipLikesFilter.allCases) { likeOpt in
+                            Button {
+                                viewModel.updateLikes(likeOpt)
+                            } label: {
+                                HStack {
+                                    Text(likeOpt.title)
+                                    if viewModel.selectedLikes == likeOpt {
+                                        Image(systemName: "checkmark")
+                                    }
                                 }
                             }
                         }
+                    } label: {
+                        FilterChipLabel(
+                            icon: "hand.thumbsup",
+                            title: viewModel.selectedLikes.title,
+                            isActive: viewModel.selectedLikes != .any
+                        )
                     }
-                } label: {
-                    FilterChipLabel(
-                        icon: "hand.thumbsup",
-                        title: viewModel.selectedLikes.title,
-                        isActive: viewModel.selectedLikes != .any
-                    )
                 }
 
                 if viewModel.hasActiveFilters {
@@ -199,10 +295,14 @@ struct DiscoverView: View {
     }
 
     private var searchInputBar: some View {
-        HStack(spacing: 8) {
+        let placeholder = viewModel.selectedSource == .pektino
+            ? "输入 Pektino 视频代码 (如 Mx-wi6e-o4g698nn)…"
+            : "输入 TwiClip 视频条目 ID 搜索…"
+
+        return HStack(spacing: 8) {
             Image(systemName: "magnifyingglass")
                 .foregroundStyle(.secondary)
-            TextField("输入视频条目 ID 搜索…", text: $viewModel.searchText)
+            TextField(placeholder, text: $viewModel.searchText)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .submitLabel(.search)
@@ -235,19 +335,20 @@ struct DiscoverView: View {
     @ViewBuilder
     private var contentArea: some View {
         let visible = viewModel.visibleItems
+        let source = viewModel.selectedSource
 
         if viewModel.isLoadingInitial && visible.isEmpty {
             VStack(spacing: 14) {
                 ProgressView()
                     .controlSize(.large)
-                Text("正在加载榜单视频…")
+                Text("正在从 \(source.displayName) 加载视频…")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if let error = viewModel.errorMessage, visible.isEmpty {
             ContentUnavailableView {
-                Label("加载失败", systemImage: "wifi.exclamationmark")
+                Label("\(source.displayName) 加载失败", systemImage: "wifi.exclamationmark")
             } description: {
                 Text(error)
             } actions: {
@@ -260,7 +361,7 @@ struct DiscoverView: View {
             ContentUnavailableView {
                 Label("暂无匹配视频", systemImage: "film.stack")
             } description: {
-                Text("尝试放宽时长、点赞筛选条件或切换其他榜单")
+                Text("尝试放宽筛选条件、切换其他榜单或切换视频站来源")
             } actions: {
                 if viewModel.hasActiveFilters {
                     Button("清除筛选条件") {
@@ -275,13 +376,15 @@ struct DiscoverView: View {
                     ForEach(visible) { item in
                         ClipGridCardView(
                             item: item,
-                            showsRank: viewModel.selectedBoard.showsRankBadge,
+                            showsRank: viewModel.selectedBoard.showsRankBadge(for: source),
+                            showsSourceBadge: false,
                             isFavorited: favoritesStore.isFavorite(item.id),
                             downloadState: downloadManager.record(for: item.id)?.state,
                             localCoverURL: downloadManager.localCoverFileURL(for: item.id),
                             onTap: {
                                 let snapshot = viewModel.visibleItems
-                                onSelectClip(snapshot, item) {
+                                let feedTitle = "\(source.displayName) · \(viewModel.selectedBoard.title(for: source))"
+                                onSelectClip(snapshot, item, feedTitle) {
                                     await viewModel.loadMoreIfNeeded()
                                 }
                             },
@@ -295,7 +398,7 @@ struct DiscoverView: View {
                             },
                             onCoverError: {
                                 viewModel.handleCoverLoadError(
-                                    for: item.id,
+                                    for: item,
                                     isDownloadedOffline: downloadManager.isDownloaded(item.id)
                                 )
                             }
@@ -337,6 +440,7 @@ struct FilterChipLabel: View {
                 .font(.system(size: 11, weight: .semibold))
             Text(title)
                 .font(.caption.weight(.semibold))
+                .lineLimit(1)
             Image(systemName: "chevron.down")
                 .font(.system(size: 9, weight: .bold))
         }

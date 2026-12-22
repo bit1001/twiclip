@@ -64,6 +64,7 @@ final class FavoritesStore {
     }
 
     func filteredClips(
+        sourceFilter: VideoSiteSource? = nil,
         sort: ClipSortOption,
         duration: ClipDurationFilter,
         likes: ClipLikesFilter,
@@ -72,10 +73,15 @@ final class FavoritesStore {
         let trimmed = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
 
         var filtered = records.filter { rec in
+            if let sourceFilter, rec.source != sourceFilter {
+                return false
+            }
             guard duration.matches(durationSeconds: rec.durationSeconds) else { return false }
             guard likes.matches(likes: rec.likes) else { return false }
             if !trimmed.isEmpty {
-                return rec.clipID.lowercased().contains(trimmed)
+                let matchesID = rec.clipID.lowercased().contains(trimmed)
+                let matchesAuthor = rec.authorHandle?.lowercased().contains(trimmed) == true
+                return matchesID || matchesAuthor
             }
             return true
         }
@@ -94,49 +100,67 @@ final class FavoritesStore {
         return filtered.map { $0.toClipItem() }
     }
 
-    /// Refreshes likes/views metadata for locally stored favorites using `POST /api/favorites` while preserving offline items.
+    /// Refreshes likes/views metadata for locally stored favorites across both TwiClip and Pektino while preserving offline items.
     func syncMetadataFromServer() async {
         guard !records.isEmpty, !isSyncing else { return }
         isSyncing = true
         lastSyncError = nil
         defer { isSyncing = false }
 
-        let allIDs = records.map(\.clipID)
-        var offset = 0
         var updatedByID: [String: ClipItem] = [:]
 
-        do {
-            while offset < allIDs.count {
-                let response = try await apiClient.fetchFavorites(
-                    ids: allIDs,
-                    sort: .rank,
-                    duration: .any,
-                    likes: .any,
-                    offset: offset
-                )
-                if response.items.isEmpty {
-                    break
-                }
-                for item in response.items {
-                    updatedByID[item.id] = item
-                }
-                offset += TwiClipConstants.pageSize
-                if offset >= response.total {
-                    break
-                }
-            }
-
-            if !updatedByID.isEmpty {
-                for record in records {
-                    if let fresh = updatedByID[record.clipID] {
-                        record.update(from: fresh)
+        // 1. Sync TwiClip items
+        let twiclipIDs = records.filter { $0.source == .twiclip }.map(\.clipID)
+        if !twiclipIDs.isEmpty {
+            var offset = 0
+            do {
+                while offset < twiclipIDs.count {
+                    let response = try await apiClient.fetchFavorites(
+                        ids: twiclipIDs,
+                        sort: .rank,
+                        duration: .any,
+                        likes: .any,
+                        offset: offset
+                    )
+                    if response.items.isEmpty {
+                        break
+                    }
+                    for item in response.items {
+                        updatedByID[item.id] = item
+                    }
+                    offset += TwiClipConstants.pageSize
+                    if offset >= response.total {
+                        break
                     }
                 }
-                try? modelContext.save()
-                reloadFromDisk()
+            } catch {
+                lastSyncError = error.localizedDescription
             }
-        } catch {
-            lastSyncError = error.localizedDescription
+        }
+
+        // 2. Sync Pektino items
+        let pektinoNumericIDs = records.compactMap { $0.source == .pektino ? $0.remoteNumericID : nil }
+        if !pektinoNumericIDs.isEmpty {
+            do {
+                let pektinoFresh = try await apiClient.fetchPektinoFavorites(numericIDs: pektinoNumericIDs)
+                for item in pektinoFresh {
+                    updatedByID[item.id] = item
+                }
+            } catch {
+                if lastSyncError == nil {
+                    lastSyncError = error.localizedDescription
+                }
+            }
+        }
+
+        if !updatedByID.isEmpty {
+            for record in records {
+                if let fresh = updatedByID[record.clipID] {
+                    record.update(from: fresh)
+                }
+            }
+            try? modelContext.save()
+            reloadFromDisk()
         }
     }
 }

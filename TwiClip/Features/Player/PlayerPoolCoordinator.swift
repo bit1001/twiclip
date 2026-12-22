@@ -88,9 +88,8 @@ final class PlayerPoolCoordinator {
 
         if !reportedPlayClipIDs.contains(clip.id) {
             reportedPlayClipIDs.insert(clip.id)
-            let clipID = clip.id
             Task {
-                await TwiClipAPIClient.shared.reportPlay(clipID: clipID)
+                await TwiClipAPIClient.shared.reportPlay(clip: clip)
             }
         }
     }
@@ -263,7 +262,7 @@ final class PlayerPoolCoordinator {
                 case .failed:
                     self.isBuffering = false
                     self.isPlaying = false
-                    await self.diagnosePlaybackFailure(clipID: clipID, fallbackError: errMsg)
+                    await self.diagnosePlaybackFailure(for: clip, fallbackError: errMsg)
                 case .unknown:
                     break
                 @unknown default:
@@ -273,12 +272,19 @@ final class PlayerPoolCoordinator {
         }
     }
 
-    private func diagnosePlaybackFailure(clipID: String, fallbackError: String?) async {
-        if let health = try? await TwiClipAPIClient.shared.checkMediaHealth(clipID: clipID),
-           health.isExpired {
-            playbackError = "原推文视频已失效或已被作者删除"
-        } else {
-            playbackError = fallbackError ?? "视频流加载失败，请检查网络或上滑切换下一条"
+    private func diagnosePlaybackFailure(for clip: ClipItem, fallbackError: String?) async {
+        switch clip.source {
+        case .twiclip:
+            if let health = try? await TwiClipAPIClient.shared.checkMediaHealth(clipID: clip.id),
+               health.isExpired {
+                playbackError = "原推文视频已失效或已被作者删除"
+                return
+            }
+        case .pektino:
+            if let code = clip.pektinoUrlCd {
+                await TwiClipAPIClient.shared.reportPektinoBroken(urlCd: code)
+            }
         }
+        playbackError = fallbackError ?? "视频流加载失败，请检查网络或上滑切换下一条"
     }
 }
