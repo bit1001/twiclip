@@ -42,7 +42,7 @@ struct DownloadsView: View {
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button(action: onOpenTweetExtractor) {
-                        Label("解析 X 链接", systemImage: "plus.circle.fill")
+                        Label("解析视频链接", systemImage: "plus.circle.fill")
                     }
                 }
             }
@@ -76,7 +76,7 @@ struct DownloadsView: View {
             Spacer()
 
             Button(action: onOpenTweetExtractor) {
-                Label("X 链接下载", systemImage: "link.badge.plus")
+                Label("链接直解下载", systemImage: "link.badge.plus")
                     .font(.caption.weight(.bold))
                     .padding(.horizontal, 12)
                     .padding(.vertical, 8)

@@ -17,6 +17,7 @@ final class DiscoverViewModel {
     private(set) var items: [ClipItem] = []
     private(set) var totalCount: Int = 0
     private(set) var pektinoTags: [PektinoTag] = []
+    private(set) var xvideosTags: [PektinoTag] = XVideosParser.defaultCategories
     private(set) var isLoadingInitial = false
     private(set) var isLoadingMore = false
     private(set) var errorMessage: String?
@@ -25,6 +26,7 @@ final class DiscoverViewModel {
     @ObservationIgnored private var healthCheckingIDs: Set<String> = []
     @ObservationIgnored private var nextOffset: Int = 0
     @ObservationIgnored private var currentPage: Int = 1
+    @ObservationIgnored private var nextXVideosPath: String?
     @ObservationIgnored private var hasMorePages = true
     @ObservationIgnored private var hasLoadedPektinoTags = false
     @ObservationIgnored private var currentFetchTask: Task<Void, Never>?
@@ -37,20 +39,32 @@ final class DiscoverViewModel {
         ClipBoard.boards(for: selectedSource)
     }
 
+    var activeCategoryTags: [PektinoTag] {
+        switch selectedSource {
+        case .twiclip: return []
+        case .pektino: return pektinoTags
+        case .xvideos: return xvideosTags
+        }
+    }
+
+    var hasNonEmptySearch: Bool {
+        !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     var visibleItems: [ClipItem] {
         items.filter { !omittedClipIDs.contains($0.id) }
     }
 
     var selectedCategoryTitle: String {
         guard !selectedCategoryCode.isEmpty else { return "全部分类" }
-        return pektinoTags.first(where: { $0.code == selectedCategoryCode })?.shortTitle ?? selectedCategoryCode
+        return activeCategoryTags.first(where: { $0.code == selectedCategoryCode })?.shortTitle ?? selectedCategoryCode
     }
 
     var hasActiveFilters: Bool {
         selectedDuration != .any
             || (selectedSource == .twiclip && selectedLikes != .any)
-            || (selectedSource == .pektino && !selectedCategoryCode.isEmpty)
-            || !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || ((selectedSource == .pektino || selectedSource == .xvideos) && !selectedCategoryCode.isEmpty)
+            || hasNonEmptySearch
     }
 
     func selectSource(_ source: VideoSiteSource) {
@@ -61,9 +75,10 @@ final class DiscoverViewModel {
         if !validBoards.contains(selectedBoard) {
             selectedBoard = .heat
         }
-        selectedSort = selectedBoard.normalizedSort(selectedSort, for: source)
         selectedCategoryCode = ""
         searchText = ""
+        nextXVideosPath = nil
+        selectedSort = selectedBoard.normalizedSort(selectedSort, for: source, hasSearchQuery: false)
         omittedClipIDs.removeAll()
 
         if source == .pektino {
@@ -75,12 +90,12 @@ final class DiscoverViewModel {
     func selectBoard(_ board: ClipBoard) {
         guard selectedBoard != board || board == .random else { return }
         selectedBoard = board
-        selectedSort = board.normalizedSort(selectedSort, for: selectedSource)
+        selectedSort = board.normalizedSort(selectedSort, for: selectedSource, hasSearchQuery: hasNonEmptySearch)
         reloadFeed()
     }
 
     func updateSort(_ sort: ClipSortOption) {
-        let normalized = selectedBoard.normalizedSort(sort, for: selectedSource)
+        let normalized = selectedBoard.normalizedSort(sort, for: selectedSource, hasSearchQuery: hasNonEmptySearch)
         guard selectedSort != normalized else { return }
         selectedSort = normalized
         reloadFeed()
@@ -105,6 +120,7 @@ final class DiscoverViewModel {
     }
 
     func applySearch() {
+        selectedSort = selectedBoard.normalizedSort(selectedSort, for: selectedSource, hasSearchQuery: hasNonEmptySearch)
         reloadFeed()
     }
 
@@ -113,7 +129,8 @@ final class DiscoverViewModel {
         selectedLikes = .any
         selectedCategoryCode = ""
         searchText = ""
-        selectedSort = selectedBoard.defaultSort(for: selectedSource)
+        nextXVideosPath = nil
+        selectedSort = selectedBoard.defaultSort(for: selectedSource, hasSearchQuery: false)
         reloadFeed()
     }
 
@@ -146,6 +163,7 @@ final class DiscoverViewModel {
         errorMessage = nil
         nextOffset = 0
         currentPage = 1
+        nextXVideosPath = nil
         hasMorePages = true
 
         let activeSource = selectedSource
@@ -156,9 +174,10 @@ final class DiscoverViewModel {
             categoryCode: selectedCategoryCode,
             duration: selectedDuration,
             likes: selectedLikes,
-            sort: selectedBoard.normalizedSort(selectedSort, for: activeSource),
+            sort: selectedBoard.normalizedSort(selectedSort, for: activeSource, hasSearchQuery: hasNonEmptySearch),
             offset: 0,
-            page: 1
+            page: 1,
+            xvideosNextPath: nil
         )
 
         do {
@@ -168,6 +187,12 @@ final class DiscoverViewModel {
             self.totalCount = response.total
             self.nextOffset = response.items.count
             self.currentPage = 1
+            self.nextXVideosPath = response.nextPagePath
+
+            if activeSource == .xvideos, let discovered = response.discoveredTags, !discovered.isEmpty {
+                mergeXVideosCategories(discovered)
+            }
+
             if let explicitHasNext = response.hasNextPage {
                 self.hasMorePages = explicitHasNext
             } else {
@@ -207,9 +232,10 @@ final class DiscoverViewModel {
             categoryCode: selectedCategoryCode,
             duration: selectedDuration,
             likes: selectedLikes,
-            sort: selectedBoard.normalizedSort(selectedSort, for: activeSource),
+            sort: selectedBoard.normalizedSort(selectedSort, for: activeSource, hasSearchQuery: hasNonEmptySearch),
             offset: nextOffset,
-            page: targetPage
+            page: targetPage,
+            xvideosNextPath: activeSource == .xvideos ? nextXVideosPath : nil
         )
 
         do {
@@ -222,9 +248,11 @@ final class DiscoverViewModel {
                 let existingIDs = Set(items.map(\.id))
                 let uniqueNew = response.items.filter { !existingIDs.contains($0.id) }
                 items.append(contentsOf: uniqueNew)
-                totalCount = response.total
+                totalCount = max(totalCount, response.total)
                 nextOffset += response.items.count
                 currentPage = targetPage
+                nextXVideosPath = response.nextPagePath
+
                 if let explicitHasNext = response.hasNextPage {
                     hasMorePages = explicitHasNext && !uniqueNew.isEmpty
                 } else {
@@ -236,6 +264,16 @@ final class DiscoverViewModel {
         }
 
         return visibleItems
+    }
+
+    private func mergeXVideosCategories(_ discovered: [PektinoTag]) {
+        var existingCodes = Set(xvideosTags.map(\.code))
+        var combined = xvideosTags
+        for tag in discovered where !existingCodes.contains(tag.code) {
+            existingCodes.insert(tag.code)
+            combined.append(tag)
+        }
+        xvideosTags = combined
     }
 
     func handleCoverLoadError(for item: ClipItem, isDownloadedOffline: Bool) {
@@ -268,6 +306,9 @@ final class DiscoverViewModel {
                     await apiClient.reportPektinoBroken(urlCd: code)
                 }
             }
+
+        case .xvideos:
+            omittedClipIDs.insert(clipID)
         }
     }
 }

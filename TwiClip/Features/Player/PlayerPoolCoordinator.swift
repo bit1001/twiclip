@@ -35,6 +35,8 @@ final class PlayerPoolCoordinator {
     @ObservationIgnored var onAdvanceToNextClip: (() -> Void)?
 
     @ObservationIgnored private var preloadedItems: [String: AVPlayerItem] = [:]
+    @ObservationIgnored private var preloadingIDs: Set<String> = []
+    @ObservationIgnored private var activeResolveTask: Task<Void, Never>?
     @ObservationIgnored private var reportedPlayClipIDs: Set<String> = []
     @ObservationIgnored private var timeObserverToken: Any?
     @ObservationIgnored private var statusObservation: NSKeyValueObservation?
@@ -50,15 +52,17 @@ final class PlayerPoolCoordinator {
     func activateClip(
         _ clip: ClipItem,
         neighbors: [ClipItem],
-        localURLProvider: (String) -> URL?
+        localURLProvider: @escaping (String) -> URL?
     ) {
         guard currentClipID != clip.id else {
-            if !isPlaying && playbackError == nil {
+            if !isPlaying && playbackError == nil && !isBuffering {
                 play()
             }
             return
         }
 
+        activeResolveTask?.cancel()
+        activeResolveTask = nil
         currentClipID = clip.id
         playbackError = nil
         currentTime = 0
@@ -67,30 +71,82 @@ final class PlayerPoolCoordinator {
 
         try? AVAudioSession.sharedInstance().setActive(true)
 
-        let localURL = localURLProvider(clip.id)
-        isPlayingOfflineCopy = (localURL != nil)
-        let targetURL = localURL ?? clip.streamURL
-
-        let item: AVPlayerItem
-        if let cached = preloadedItems.removeValue(forKey: clip.id) {
-            item = cached
-        } else {
-            item = makePlayerItem(url: targetURL)
+        // 1. Offline file always plays immediately without network resolution
+        if let localURL = localURLProvider(clip.id) {
+            isPlayingOfflineCopy = true
+            let item = preloadedItems.removeValue(forKey: clip.id) ?? makePlayerItem(url: localURL)
+            attachAndPlay(item: item, for: clip)
+            updatePreloadWindow(neighbors: neighbors, excluding: clip.id, localURLProvider: localURLProvider)
+            return
         }
 
+        isPlayingOfflineCopy = false
+
+        // 2. If already preloaded (including pre-resolved XVideos HLS item), attach immediately
+        if let cached = preloadedItems.removeValue(forKey: clip.id) {
+            attachAndPlay(item: cached, for: clip)
+            updatePreloadWindow(neighbors: neighbors, excluding: clip.id, localURLProvider: localURLProvider)
+            recordPlayTelemetryIfNeeded(for: clip)
+            return
+        }
+
+        // 3. Dynamic resolution required (e.g. XVideos detail page HLS / MP4 extraction)
+        if clip.requiresDynamicStreamResolution {
+            player.pause()
+            isPlaying = false
+            statusObservation?.invalidate()
+            player.replaceCurrentItem(with: nil)
+
+            let expectedID = clip.id
+            activeResolveTask = Task { [weak self] in
+                do {
+                    let resolved = try await XVideosStreamResolver.shared.resolve(for: clip)
+                    guard !Task.isCancelled else { return }
+                    guard let self, self.currentClipID == expectedID else { return }
+
+                    guard let playbackURL = resolved.preferredPlaybackURL else {
+                        self.isBuffering = false
+                        self.playbackError = "未能从页面提取到可用视频流"
+                        return
+                    }
+
+                    if let dur = resolved.durationSeconds, dur > 0, self.duration <= 0 {
+                        self.duration = dur
+                    }
+                    let item = self.makePlayerItem(url: playbackURL)
+                    self.attachAndPlay(item: item, for: clip)
+                } catch {
+                    guard !Task.isCancelled else { return }
+                    guard let self, self.currentClipID == expectedID else { return }
+                    self.isBuffering = false
+                    self.isPlaying = false
+                    self.playbackError = error.localizedDescription
+                }
+            }
+
+            updatePreloadWindow(neighbors: neighbors, excluding: clip.id, localURLProvider: localURLProvider)
+            return
+        }
+
+        // 4. Direct URL streaming (TwiClip / Pektino)
+        let item = makePlayerItem(url: clip.streamURL)
+        attachAndPlay(item: item, for: clip)
+        updatePreloadWindow(neighbors: neighbors, excluding: clip.id, localURLProvider: localURLProvider)
+        recordPlayTelemetryIfNeeded(for: clip)
+    }
+
+    private func attachAndPlay(item: AVPlayerItem, for clip: ClipItem) {
         observeItemStatus(item, for: clip)
         player.replaceCurrentItem(with: item)
         player.isMuted = isMuted
         play()
+    }
 
-        // Preload immediate neighbors and prune distant items
-        updatePreloadWindow(neighbors: neighbors, excluding: clip.id, localURLProvider: localURLProvider)
-
-        if !reportedPlayClipIDs.contains(clip.id) {
-            reportedPlayClipIDs.insert(clip.id)
-            Task {
-                await TwiClipAPIClient.shared.reportPlay(clip: clip)
-            }
+    private func recordPlayTelemetryIfNeeded(for clip: ClipItem) {
+        guard !reportedPlayClipIDs.contains(clip.id) else { return }
+        reportedPlayClipIDs.insert(clip.id)
+        Task {
+            await TwiClipAPIClient.shared.reportPlay(clip: clip)
         }
     }
 
@@ -143,6 +199,8 @@ final class PlayerPoolCoordinator {
     }
 
     func teardown() {
+        activeResolveTask?.cancel()
+        activeResolveTask = nil
         pause()
         statusObservation?.invalidate()
         statusObservation = nil
@@ -158,6 +216,7 @@ final class PlayerPoolCoordinator {
         }
         player.replaceCurrentItem(with: nil)
         preloadedItems.removeAll()
+        preloadingIDs.removeAll()
         currentClipID = nil
     }
 
@@ -174,7 +233,7 @@ final class PlayerPoolCoordinator {
     private func updatePreloadWindow(
         neighbors: [ClipItem],
         excluding activeID: String,
-        localURLProvider: (String) -> URL?
+        localURLProvider: @escaping (String) -> URL?
     ) {
         let keepIDs = Set(neighbors.map(\.id))
         for existingKey in Array(preloadedItems.keys) where !keepIDs.contains(existingKey) {
@@ -182,9 +241,30 @@ final class PlayerPoolCoordinator {
         }
 
         for neighbor in neighbors where neighbor.id != activeID && preloadedItems[neighbor.id] == nil {
-            let url = localURLProvider(neighbor.id) ?? neighbor.streamURL
-            let item = makePlayerItem(url: url)
-            preloadedItems[neighbor.id] = item
+            if let localURL = localURLProvider(neighbor.id) {
+                preloadedItems[neighbor.id] = makePlayerItem(url: localURL)
+            } else if neighbor.requiresDynamicStreamResolution {
+                guard !preloadingIDs.contains(neighbor.id) else { continue }
+                preloadingIDs.insert(neighbor.id)
+                let neighborID = neighbor.id
+                Task { [weak self] in
+                    defer {
+                        Task { @MainActor [weak self] in
+                            self?.preloadingIDs.remove(neighborID)
+                        }
+                    }
+                    guard let resolved = try? await XVideosStreamResolver.shared.resolve(for: neighbor),
+                          let playbackURL = resolved.preferredPlaybackURL else {
+                        return
+                    }
+                    guard let self else { return }
+                    if keepIDs.contains(neighborID), self.currentClipID != neighborID {
+                        self.preloadedItems[neighborID] = self.makePlayerItem(url: playbackURL)
+                    }
+                }
+            } else {
+                preloadedItems[neighbor.id] = makePlayerItem(url: neighbor.streamURL)
+            }
         }
     }
 
@@ -217,7 +297,9 @@ final class PlayerPoolCoordinator {
                     self.isBuffering = false
                     self.isPlaying = true
                 case .paused:
-                    self.isBuffering = false
+                    if self.player.currentItem != nil {
+                        self.isBuffering = false
+                    }
                 @unknown default:
                     break
                 }
@@ -284,6 +366,8 @@ final class PlayerPoolCoordinator {
             if let code = clip.pektinoUrlCd {
                 await TwiClipAPIClient.shared.reportPektinoBroken(urlCd: code)
             }
+        case .xvideos:
+            break
         }
         playbackError = fallbackError ?? "视频流加载失败，请检查网络或上滑切换下一条"
     }

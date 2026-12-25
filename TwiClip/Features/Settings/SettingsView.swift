@@ -22,7 +22,7 @@ struct SettingsView: View {
                                 .tag(source)
                         }
                     }
-                    Text("你也可以随时在「发现」页顶部胶囊一键切换 TwiClip 与 Pektino 视频源。")
+                    Text("你也可以随时在「发现」页顶部胶囊一键切换 TwiClip、Pektino 与 XVideos 三大视频源。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -77,8 +77,8 @@ struct SettingsView: View {
 
                 Section("数据统计与说明") {
                     LabeledContent("本地收藏数量", value: "\(favoritesStore.records.count) 条")
-                    LabeledContent("支持数据源", value: "twiclip.app / pektino.com")
-                    LabeledContent("版本", value: "1.1.0 (iOS 17+)")
+                    LabeledContent("支持数据源", value: "twiclip / pektino / xvideos")
+                    LabeledContent("版本", value: "1.2.0 (iOS 17+)")
                 }
             }
             .navigationTitle("设置")

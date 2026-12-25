@@ -15,6 +15,14 @@ struct ClipGridCardView: View {
 
     @Environment(\.openURL) private var openURL
 
+    private var sourceBadgeColor: Color {
+        switch item.source {
+        case .twiclip: return Color.blue.opacity(0.78)
+        case .pektino: return Color.purple.opacity(0.78)
+        case .xvideos: return Color.red.opacity(0.78)
+        }
+    }
+
     var body: some View {
         Button(action: onTap) {
             GeometryReader { geo in
@@ -27,19 +35,17 @@ struct ClipGridCardView: View {
                     .frame(width: geo.size.width, height: geo.size.height)
                     .clipped()
 
-                    // Subtle top & bottom legibility gradients
                     LinearGradient(
                         colors: [
                             .black.opacity(0.45),
                             .clear,
                             .clear,
-                            .black.opacity(0.82)
+                            .black.opacity(0.86)
                         ],
                         startPoint: .top,
                         endPoint: .bottom
                     )
 
-                    // Overlay Badges
                     VStack {
                         HStack(alignment: .top, spacing: 6) {
                             if showsRank, let rankText = item.formattedRank {
@@ -50,12 +56,20 @@ struct ClipGridCardView: View {
                                     .foregroundStyle(.white)
                                     .padding(.horizontal, 7)
                                     .padding(.vertical, 3)
-                                    .background(
-                                        item.source == .pektino ? Color.purple.opacity(0.75) : Color.blue.opacity(0.75),
-                                        in: Capsule()
-                                    )
+                                    .background(sourceBadgeColor, in: Capsule())
                             }
+
                             Spacer()
+
+                            if let quality = item.qualityBadge, !quality.isEmpty {
+                                Text(quality)
+                                    .font(.system(size: 9, weight: .heavy))
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 2.5)
+                                    .background(.black.opacity(0.65), in: RoundedRectangle(cornerRadius: 5))
+                            }
+
                             if let downloadState {
                                 DownloadMiniBadge(state: downloadState)
                             }
@@ -64,46 +78,58 @@ struct ClipGridCardView: View {
 
                         Spacer()
 
-                        HStack(alignment: .bottom, spacing: 6) {
-                            VStack(alignment: .leading, spacing: 4) {
-                                HStack(spacing: 4) {
-                                    Image(systemName: "play.fill")
-                                        .font(.system(size: 9, weight: .bold))
-                                    Text(item.formattedViews)
-                                        .font(.caption2.weight(.semibold))
-                                        .monospacedDigit()
-                                }
-                                .foregroundStyle(.white.opacity(0.9))
-
-                                Text(item.formattedDuration)
-                                    .font(.caption2.weight(.bold))
-                                    .monospacedDigit()
-                                    .foregroundStyle(.white)
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 2)
-                                    .background(.black.opacity(0.55), in: Capsule())
+                        VStack(alignment: .leading, spacing: 6) {
+                            if let title = item.title, !title.isEmpty {
+                                Text(title)
+                                    .font(.caption2.weight(.medium))
+                                    .foregroundStyle(.white.opacity(0.95))
+                                    .lineLimit(2)
+                                    .multilineTextAlignment(.leading)
                             }
 
-                            Spacer(minLength: 4)
+                            HStack(alignment: .bottom, spacing: 6) {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    HStack(spacing: 4) {
+                                        Image(systemName: "play.fill")
+                                            .font(.system(size: 9, weight: .bold))
+                                        Text(item.formattedViews)
+                                            .font(.caption2.weight(.semibold))
+                                            .monospacedDigit()
+                                    }
+                                    .foregroundStyle(.white.opacity(0.9))
 
-                            Button {
-                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                                onToggleFavorite()
-                            } label: {
-                                HStack(spacing: 4) {
-                                    Image(systemName: isFavorited ? "heart.fill" : "heart")
-                                        .foregroundStyle(isFavorited ? Color.pink : Color.white)
-                                        .font(.system(size: 13, weight: .semibold))
-                                    Text(item.formattedLikes)
-                                        .font(.caption2.weight(.semibold))
+                                    Text(item.formattedDuration)
+                                        .font(.caption2.weight(.bold))
                                         .monospacedDigit()
                                         .foregroundStyle(.white)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(.black.opacity(0.55), in: Capsule())
                                 }
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 5)
-                                .background(.ultraThinMaterial, in: Capsule())
+
+                                Spacer(minLength: 4)
+
+                                Button {
+                                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                    onToggleFavorite()
+                                } label: {
+                                    HStack(spacing: 4) {
+                                        Image(systemName: isFavorited ? "heart.fill" : "heart")
+                                            .foregroundStyle(isFavorited ? Color.pink : Color.white)
+                                            .font(.system(size: 13, weight: .semibold))
+                                        if item.likes > 0 || item.source != .xvideos {
+                                            Text(item.formattedLikes)
+                                                .font(.caption2.weight(.semibold))
+                                                .monospacedDigit()
+                                                .foregroundStyle(.white)
+                                        }
+                                    }
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 5)
+                                    .background(.ultraThinMaterial, in: Capsule())
+                                }
+                                .buttonStyle(.plain)
                             }
-                            .buttonStyle(.plain)
                         }
                         .padding(8)
                     }
@@ -136,13 +162,14 @@ struct ClipGridCardView: View {
             Button {
                 openURL(item.tweetRedirectURL)
             } label: {
-                Label("在 X 查看原推文", systemImage: "arrow.up.right.square")
+                Label(item.source == .xvideos ? "在浏览器打开原网页" : "在 X 查看原推文", systemImage: "arrow.up.right.square")
             }
 
             Button {
-                UIPasteboard.general.string = item.streamURL.absoluteString
+                let copyStr = item.source == .xvideos ? item.tweetRedirectURL.absoluteString : item.streamURL.absoluteString
+                UIPasteboard.general.string = copyStr
             } label: {
-                Label("复制视频播放链接", systemImage: "doc.on.doc")
+                Label("复制视频链接", systemImage: "doc.on.doc")
             }
         }
     }

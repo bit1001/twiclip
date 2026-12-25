@@ -81,7 +81,8 @@ final class FavoritesStore {
             if !trimmed.isEmpty {
                 let matchesID = rec.clipID.lowercased().contains(trimmed)
                 let matchesAuthor = rec.authorHandle?.lowercased().contains(trimmed) == true
-                return matchesID || matchesAuthor
+                let matchesTitle = rec.videoTitle?.lowercased().contains(trimmed) == true
+                return matchesID || matchesAuthor || matchesTitle
             }
             return true
         }

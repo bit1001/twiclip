@@ -9,9 +9,11 @@ ROOT = Path(__file__).resolve().parent.parent
 
 
 def strip_swift_strings_and_comments(code: str) -> str:
-    # Single-pass regex so URLs like "https://..." inside string literals are not treated as // comments
+    # Single-pass regex supporting Swift raw strings #"..."#, multiline strings, normal strings, and comments
     token_re = re.compile(
-        r'"""[\s\S]*?"""'
+        r'#"""[\s\S]*?"""#'
+        r'|"""[\s\S]*?"""'
+        r'|#"[^\n]*?"#'
         r'|"(?:\\.|[^"\\\n])*"'
         r'|/\*[\s\S]*?\*/'
         r'|//[^\n]*'

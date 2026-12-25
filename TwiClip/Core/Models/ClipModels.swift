@@ -3,6 +3,7 @@ import Foundation
 enum TwiClipConstants {
     static let baseURL = URL(string: "https://twiclip.app")!
     static let pektinoBaseURL = URL(string: "https://pektino.com")!
+    static let xvideosBaseURL = URL(string: "https://www.xvideos.com")!
     static let pageSize = 40
     static let userAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148"
 }
@@ -12,6 +13,7 @@ enum TwiClipConstants {
 enum VideoSiteSource: String, CaseIterable, Identifiable, Codable, Sendable {
     case twiclip = "twiclip"
     case pektino = "pektino"
+    case xvideos = "xvideos"
 
     var id: String { rawValue }
 
@@ -19,6 +21,7 @@ enum VideoSiteSource: String, CaseIterable, Identifiable, Codable, Sendable {
         switch self {
         case .twiclip: return "TwiClip"
         case .pektino: return "Pektino"
+        case .xvideos: return "XVideos"
         }
     }
 
@@ -26,6 +29,7 @@ enum VideoSiteSource: String, CaseIterable, Identifiable, Codable, Sendable {
         switch self {
         case .twiclip: return "twiclip.app"
         case .pektino: return "pektino.com/en"
+        case .xvideos: return "xvideos.com"
         }
     }
 
@@ -33,6 +37,7 @@ enum VideoSiteSource: String, CaseIterable, Identifiable, Codable, Sendable {
         switch self {
         case .twiclip: return "bolt.horizontal.circle.fill"
         case .pektino: return "globe.americas.fill"
+        case .xvideos: return "play.tv.fill"
         }
     }
 
@@ -40,11 +45,12 @@ enum VideoSiteSource: String, CaseIterable, Identifiable, Codable, Sendable {
         switch self {
         case .twiclip: return TwiClipConstants.baseURL
         case .pektino: return TwiClipConstants.pektinoBaseURL
+        case .xvideos: return TwiClipConstants.xvideosBaseURL
         }
     }
 }
 
-// MARK: - Pektino Category Tag
+// MARK: - Category Tag (Shared across Pektino & XVideos)
 
 struct PektinoTag: Codable, Identifiable, Hashable, Sendable {
     let id: Int
@@ -133,6 +139,8 @@ enum ClipBoard: String, CaseIterable, Identifiable, Codable, Sendable {
             return [.heat, .day1, .day7, .day30, .realtime, .all]
         case .pektino:
             return [.heat, .day1, .day7, .day30, .treasure, .random, .all]
+        case .xvideos:
+            return [.heat, .treasure, .day1, .day7, .day30, .random]
         }
     }
 
@@ -143,7 +151,11 @@ enum ClipBoard: String, CaseIterable, Identifiable, Codable, Sendable {
     func title(for source: VideoSiteSource) -> String {
         switch self {
         case .heat:
-            return source == .pektino ? "趋势" : "热门"
+            switch source {
+            case .twiclip: return "热门"
+            case .pektino: return "趋势"
+            case .xvideos: return "首页推荐"
+            }
         case .day1:
             return "24小时"
         case .day7:
@@ -153,7 +165,7 @@ enum ClipBoard: String, CaseIterable, Identifiable, Codable, Sendable {
         case .realtime:
             return "最新"
         case .treasure:
-            return "宝藏"
+            return source == .xvideos ? "月度最佳" : "宝藏"
         case .random:
             return "随机"
         case .all:
@@ -186,15 +198,27 @@ enum ClipBoard: String, CaseIterable, Identifiable, Codable, Sendable {
         }
     }
 
+    var xvideosDateFilterValue: String? {
+        switch self {
+        case .day1: return "today"
+        case .day7: return "week"
+        case .day30: return "month"
+        default: return nil
+        }
+    }
+
     var isSortLocked: Bool {
         isSortLocked(for: .twiclip)
     }
 
-    func isSortLocked(for source: VideoSiteSource) -> Bool {
+    func isSortLocked(for source: VideoSiteSource, hasSearchQuery: Bool = false) -> Bool {
         switch source {
         case .twiclip:
             return self == .heat
         case .pektino:
+            return self == .heat || self == .treasure || self == .random
+        case .xvideos:
+            if hasSearchQuery { return false }
             return self == .heat || self == .treasure || self == .random
         }
     }
@@ -209,6 +233,8 @@ enum ClipBoard: String, CaseIterable, Identifiable, Codable, Sendable {
             return self != .all
         case .pektino:
             return self != .all && self != .random
+        case .xvideos:
+            return self == .treasure || self == .heat
         }
     }
 
@@ -216,7 +242,7 @@ enum ClipBoard: String, CaseIterable, Identifiable, Codable, Sendable {
         availableSorts(for: .twiclip)
     }
 
-    func availableSorts(for source: VideoSiteSource) -> [ClipSortOption] {
+    func availableSorts(for source: VideoSiteSource, hasSearchQuery: Bool = false) -> [ClipSortOption] {
         switch source {
         case .twiclip:
             switch self {
@@ -232,6 +258,11 @@ enum ClipBoard: String, CaseIterable, Identifiable, Codable, Sendable {
                 return [.rank]
             }
             return [.likes, .views, .duration, .recent]
+        case .xvideos:
+            if isSortLocked(for: .xvideos, hasSearchQuery: hasSearchQuery) {
+                return [.rank]
+            }
+            return [.rank, .views, .likes, .duration, .recent]
         }
     }
 
@@ -239,7 +270,7 @@ enum ClipBoard: String, CaseIterable, Identifiable, Codable, Sendable {
         defaultSort(for: .twiclip)
     }
 
-    func defaultSort(for source: VideoSiteSource) -> ClipSortOption {
+    func defaultSort(for source: VideoSiteSource, hasSearchQuery: Bool = false) -> ClipSortOption {
         switch source {
         case .twiclip:
             switch self {
@@ -250,12 +281,18 @@ enum ClipBoard: String, CaseIterable, Identifiable, Codable, Sendable {
             }
         case .pektino:
             return isSortLocked(for: .pektino) ? .rank : .likes
+        case .xvideos:
+            if hasSearchQuery { return .rank }
+            if self == .day1 || self == .day7 || self == .day30 {
+                return .views
+            }
+            return .rank
         }
     }
 
-    func normalizedSort(_ current: ClipSortOption, for source: VideoSiteSource = .twiclip) -> ClipSortOption {
-        let options = availableSorts(for: source)
-        return options.contains(current) ? current : defaultSort(for: source)
+    func normalizedSort(_ current: ClipSortOption, for source: VideoSiteSource = .twiclip, hasSearchQuery: Bool = false) -> ClipSortOption {
+        let options = availableSorts(for: source, hasSearchQuery: hasSearchQuery)
+        return options.contains(current) ? current : defaultSort(for: source, hasSearchQuery: hasSearchQuery)
     }
 }
 
@@ -283,10 +320,33 @@ enum ClipSortOption: String, CaseIterable, Identifiable, Codable, Sendable {
         }
     }
 
+    var xvideosSortValue: String {
+        switch self {
+        case .rank:
+            return "relevance"
+        case .likes:
+            return "rating"
+        case .views:
+            return "views"
+        case .duration:
+            return "length"
+        case .recent:
+            return "uploaddate"
+        }
+    }
+
     func displayTitle(for board: ClipBoard = .all, source: VideoSiteSource = .twiclip, isFavorites: Bool = false) -> String {
         switch self {
         case .rank:
             if isFavorites { return "最近收藏" }
+            if source == .xvideos {
+                switch board {
+                case .heat: return "首页精选"
+                case .treasure: return "月度最佳"
+                case .random: return "随机推荐"
+                default: return "综合相关"
+                }
+            }
             switch board {
             case .heat: return "热度飙升"
             case .realtime: return "最新上架"
@@ -296,7 +356,7 @@ enum ClipSortOption: String, CaseIterable, Identifiable, Codable, Sendable {
             default: return "综合排行"
             }
         case .likes:
-            return "最多点赞"
+            return (source == .xvideos && !isFavorites) ? "最高好评" : "最多点赞"
         case .views:
             return "最多播放"
         case .duration:
@@ -336,6 +396,16 @@ enum ClipDurationFilter: String, CaseIterable, Identifiable, Codable, Sendable {
         case .m15To30: return (900, 1800)
         case .m30To60: return (1800, 3600)
         case .over60m: return (3600, 0)
+        }
+    }
+
+    var xvideosDurationValue: String? {
+        switch self {
+        case .any: return nil
+        case .upTo5m: return "1-3min"
+        case .m5To15: return "3-10min"
+        case .m15To30: return "10-20min"
+        case .m30To60, .over60m: return "20min_more"
         }
     }
 
@@ -391,16 +461,21 @@ struct ClipFeedQuery: Equatable, Sendable {
     var sort: ClipSortOption = .rank
     var offset: Int = 0
     var page: Int = 1
+    var xvideosNextPath: String? = nil
+
+    private var hasNonEmptySearch: Bool {
+        !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
 
     var effectiveSort: ClipSortOption {
-        board.normalizedSort(sort, for: source)
+        board.normalizedSort(sort, for: source, hasSearchQuery: hasNonEmptySearch)
     }
 
     var hasActiveFilters: Bool {
         duration != .any
             || (source == .twiclip && likes != .any)
-            || (source == .pektino && !categoryCode.isEmpty)
-            || !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || ((source == .pektino || source == .xvideos) && !categoryCode.isEmpty)
+            || hasNonEmptySearch
     }
 
     /// Builds twiclip.app `/api/clips` endpoint URL.
@@ -441,6 +516,79 @@ struct ClipFeedQuery: Equatable, Sendable {
         components?.queryItems = items
         return components?.url
     }
+
+    /// Builds xvideos.com listing/search URL.
+    func xvideosEndpointURL(baseURL: URL = TwiClipConstants.xvideosBaseURL) -> URL? {
+        if let nextPath = xvideosNextPath, !nextPath.isEmpty {
+            if let direct = URL(string: nextPath), direct.scheme != nil {
+                return direct
+            }
+            let normalized = nextPath.hasPrefix("/") ? nextPath : "/" + nextPath
+            return URL(string: baseURL.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/")) + normalized)
+        }
+
+        let trimmedSearch = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        let zeroBasedPage = max(0, page - 1)
+
+        // 1. Explicit search query OR duration filter OR time-window/random boards use `/?k=...`
+        let usesSearchEngine = !trimmedSearch.isEmpty
+            || duration != .any
+            || board == .day1
+            || board == .day7
+            || board == .day30
+            || board == .random
+
+        if usesSearchEngine {
+            let keyword: String
+            if !trimmedSearch.isEmpty {
+                keyword = trimmedSearch
+            } else if !categoryCode.isEmpty {
+                keyword = categoryCode.replacingOccurrences(of: #"-[0-9]+$"#, with: "", options: .regularExpression)
+                    .replacingOccurrences(of: "_", with: " ")
+            } else {
+                keyword = "hd"
+            }
+
+            var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false)
+            components?.path = "/"
+            var qItems: [URLQueryItem] = [
+                URLQueryItem(name: "k", value: keyword)
+            ]
+
+            let sortParam = (board == .random && trimmedSearch.isEmpty) ? "random" : effectiveSort.xvideosSortValue
+            qItems.append(URLQueryItem(name: "sort", value: sortParam))
+
+            if let dateFilter = board.xvideosDateFilterValue {
+                qItems.append(URLQueryItem(name: "datef", value: dateFilter))
+            }
+            if let durFilter = duration.xvideosDurationValue {
+                qItems.append(URLQueryItem(name: "durf", value: durFilter))
+            }
+            if zeroBasedPage > 0 {
+                qItems.append(URLQueryItem(name: "p", value: String(zeroBasedPage)))
+            }
+            components?.queryItems = qItems
+            return components?.url
+        }
+
+        // 2. Category browsing `/c/<CategorySlug>` or `/c/<CategorySlug>/<p>`
+        if !categoryCode.isEmpty {
+            let path = zeroBasedPage == 0 ? "c/\(categoryCode)" : "c/\(categoryCode)/\(zeroBasedPage)"
+            return baseURL.appendingPathComponent(path)
+        }
+
+        // 3. Monthly Best `/best`
+        if board == .treasure {
+            return baseURL.appendingPathComponent("best")
+        }
+
+        // 4. Default Home `/` (page 1) -> `/new/<p>` (page 2+)
+        if zeroBasedPage == 0 {
+            return baseURL
+        } else {
+            return baseURL.appendingPathComponent("new/\(zeroBasedPage)")
+        }
+    }
 }
 
 // MARK: - API Models
@@ -449,11 +597,21 @@ struct ClipListResponse: Codable, Equatable, Sendable {
     let total: Int
     let items: [ClipItem]
     let hasNextPage: Bool?
+    let nextPagePath: String?
+    let discoveredTags: [PektinoTag]?
 
-    init(total: Int, items: [ClipItem], hasNextPage: Bool? = nil) {
+    init(
+        total: Int,
+        items: [ClipItem],
+        hasNextPage: Bool? = nil,
+        nextPagePath: String? = nil,
+        discoveredTags: [PektinoTag]? = nil
+    ) {
         self.total = total
         self.items = items
         self.hasNextPage = hasNextPage
+        self.nextPagePath = nextPagePath
+        self.discoveredTags = discoveredTags
     }
 
     init(from decoder: Decoder) throws {
@@ -461,6 +619,8 @@ struct ClipListResponse: Codable, Equatable, Sendable {
         self.total = try container.decodeIfPresent(Int.self, forKey: .total) ?? 0
         self.items = try container.decodeIfPresent([ClipItem].self, forKey: .items) ?? []
         self.hasNextPage = nil
+        self.nextPagePath = nil
+        self.discoveredTags = nil
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -485,6 +645,8 @@ struct ClipItem: Codable, Identifiable, Hashable, Sendable {
     let directVideoURLString: String?
     let directTweetURLString: String?
     let authorHandle: String?
+    let title: String?
+    let qualityBadge: String?
 
     enum CodingKeys: String, CodingKey {
         case id
@@ -502,6 +664,8 @@ struct ClipItem: Codable, Identifiable, Hashable, Sendable {
         case directVideoURLString
         case directTweetURLString
         case authorHandle
+        case title
+        case qualityBadge
     }
 
     init(
@@ -519,7 +683,9 @@ struct ClipItem: Codable, Identifiable, Hashable, Sendable {
         directCoverURLString: String? = nil,
         directVideoURLString: String? = nil,
         directTweetURLString: String? = nil,
-        authorHandle: String? = nil
+        authorHandle: String? = nil,
+        title: String? = nil,
+        qualityBadge: String? = nil
     ) {
         self.id = id
         self.source = source
@@ -536,6 +702,8 @@ struct ClipItem: Codable, Identifiable, Hashable, Sendable {
         self.directVideoURLString = directVideoURLString
         self.directTweetURLString = directTweetURLString
         self.authorHandle = authorHandle
+        self.title = title
+        self.qualityBadge = qualityBadge
     }
 
     init(from decoder: Decoder) throws {
@@ -555,6 +723,8 @@ struct ClipItem: Codable, Identifiable, Hashable, Sendable {
         self.directVideoURLString = try container.decodeIfPresent(String.self, forKey: .directVideoURLString)
         self.directTweetURLString = try container.decodeIfPresent(String.self, forKey: .directTweetURLString)
         self.authorHandle = try container.decodeIfPresent(String.self, forKey: .authorHandle)
+        self.title = try container.decodeIfPresent(String.self, forKey: .title)
+        self.qualityBadge = try container.decodeIfPresent(String.self, forKey: .qualityBadge)
     }
 
     private var encodedID: String {
@@ -570,9 +740,25 @@ struct ClipItem: Codable, Identifiable, Hashable, Sendable {
         return id
     }
 
+    /// Raw video EID when clip originates from XVideos (`xvideos:<eid>`).
+    var xvideosEID: String? {
+        guard source == .xvideos else { return nil }
+        if id.hasPrefix("xvideos:") {
+            return String(id.dropFirst("xvideos:".count))
+        }
+        return id
+    }
+
+    var requiresDynamicStreamResolution: Bool {
+        source == .xvideos && (directVideoURLString == nil || directVideoURLString?.isEmpty == true)
+    }
+
     var displayShortID: String {
         if let code = pektinoUrlCd {
             return code
+        }
+        if let eid = xvideosEID {
+            return eid
         }
         return String(id.prefix(14))
     }

@@ -11,24 +11,24 @@ struct TweetExtractorSheet: View {
     @State private var inputText: String = ""
     @State private var validationError: String?
 
-    private var liveValidated: ValidatedTweetURL? {
-        try? TweetURLValidator.validate(inputText)
+    private var liveValidated: DirectVideoDownloadTarget? {
+        try? TweetURLValidator.validateAnyVideoURL(inputText)
     }
 
     var body: some View {
         NavigationStack {
             VStack(alignment: .leading, spacing: 18) {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("解析并下载 X / Twitter 视频")
+                    Text("直链视频解析与下载")
                         .font(.title3.weight(.bold))
-                    Text("支持粘贴来自 x.com 或 twitter.com 的公开推文链接（含带文案的分享内容），自动提取高清 MP4 保存到离线媒体库。")
+                    Text("支持粘贴 X / Twitter 公开视频推文链接，或 XVideos (xvideos.com) 视频网页链接，自动提取高清 MP4 保存至离线媒体库。")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
 
                 VStack(alignment: .leading, spacing: 10) {
                     HStack(spacing: 8) {
-                        TextField("https://x.com/username/status/123456...", text: $inputText, axis: .vertical)
+                        TextField("https://x.com/... 或 https://www.xvideos.com/video...", text: $inputText, axis: .vertical)
                             .lineLimit(1...3)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
@@ -65,7 +65,7 @@ struct TweetExtractorSheet: View {
                         .buttonStyle(.bordered)
 
                         if let valid = liveValidated {
-                            Label("已识别推文 ID: \(valid.statusID)", systemImage: "checkmark.seal.fill")
+                            Label("已识别 \(valid.displaySummary)", systemImage: "checkmark.seal.fill")
                                 .font(.caption.weight(.medium))
                                 .foregroundStyle(.green)
                                 .lineLimit(1)
@@ -97,7 +97,7 @@ struct TweetExtractorSheet: View {
                 Spacer()
             }
             .padding(20)
-            .navigationTitle("X 视频下载器")
+            .navigationTitle("视频链接下载器")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -109,7 +109,7 @@ struct TweetExtractorSheet: View {
             .onAppear {
                 if inputText.isEmpty,
                    let clipString = UIPasteboard.general.string,
-                   (try? TweetURLValidator.validate(clipString)) != nil {
+                   (try? TweetURLValidator.validateAnyVideoURL(clipString)) != nil {
                     inputText = clipString
                 }
             }
@@ -118,9 +118,9 @@ struct TweetExtractorSheet: View {
 
     private func submitDownload() {
         do {
-            let result = try downloadManager.enqueueTweetURL(inputText)
+            let result = try downloadManager.enqueueExternalVideoURL(inputText)
             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-            toastManager.show("已添加推文 \(result.statusID) 到下载队列", style: .success)
+            toastManager.show("已添加 \(result.displaySummary) 到下载队列", style: .success)
             dismiss()
             onDownloadStarted?()
         } catch {

@@ -35,6 +35,7 @@ final class DownloadManager {
     @ObservationIgnored private let bridgeDelegate: DownloadSessionBridge
     @ObservationIgnored private let session: URLSession
     @ObservationIgnored private var activeTasks: [String: URLSessionDownloadTask] = [:]
+    @ObservationIgnored private var resolvingTasks: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private var taskIDToClipID: [Int: String] = [:]
     @ObservationIgnored private var resumeDataStore: [String: Data] = [:]
 
@@ -144,12 +145,27 @@ final class DownloadManager {
             return existing
         }
 
-        let kind: DownloadSourceKind = (item.source == .pektino) ? .pektino : .twiclip
+        let kind: DownloadSourceKind
+        switch item.source {
+        case .twiclip: kind = .twiclip
+        case .pektino: kind = .pektino
+        case .xvideos: kind = .xvideos
+        }
+
         let title: String
-        if let author = item.authorHandle, !author.isEmpty {
+        if let clipTitle = item.title, !clipTitle.isEmpty {
+            title = clipTitle
+        } else if let author = item.authorHandle, !author.isEmpty {
             title = "@\(author) · \(item.displayShortID)"
         } else {
             title = "\(item.source.displayName) #\(item.displayShortID)"
+        }
+
+        let initialRemoteURL: String
+        if item.source == .xvideos {
+            initialRemoteURL = item.page ?? item.tweetRedirectURL.absoluteString
+        } else {
+            initialRemoteURL = item.downloadURL.absoluteString
         }
 
         let newRecord = DownloadedVideoRecord(
@@ -157,7 +173,7 @@ final class DownloadManager {
             titleLabel: title,
             sourceKind: kind,
             state: .queued,
-            remoteVideoURLString: item.downloadURL.absoluteString,
+            remoteVideoURLString: initialRemoteURL,
             originalPageURLString: item.tweetRedirectURL.absoluteString,
             directCoverURLString: item.directCoverURLString,
             durationSeconds: item.durationSeconds,
@@ -168,7 +184,6 @@ final class DownloadManager {
         try? modelContext.save()
         reloadFromDisk()
 
-        // Pre-cache cover image asynchronously if available
         let clipID = item.id
         let coverURL = item.coverURL
         Task {
@@ -182,29 +197,51 @@ final class DownloadManager {
     }
 
     @discardableResult
-    func enqueueTweetURL(_ rawInput: String) throws -> ValidatedTweetURL {
-        let validated = try TweetURLValidator.validate(rawInput)
-        let clipID = validated.clipIdentifier
+    func enqueueExternalVideoURL(_ rawInput: String) throws -> DirectVideoDownloadTarget {
+        let target = try TweetURLValidator.validateAnyVideoURL(rawInput)
+        let clipID = target.clipIdentifier
 
         if let existing = record(for: clipID) {
             if existing.state == .failed || existing.state == .paused {
                 retryDownload(clipID: clipID)
             }
-            return validated
+            return target
         }
 
-        let newRecord = DownloadedVideoRecord(
-            clipID: clipID,
-            titleLabel: "X 推文 \(validated.statusID)",
-            sourceKind: .xTweet,
-            state: .queued,
-            remoteVideoURLString: validated.saveEndpointURL.absoluteString,
-            originalPageURLString: validated.canonicalTweetURL.absoluteString
-        )
+        let newRecord: DownloadedVideoRecord
+        switch target {
+        case .xTweet(let validated):
+            newRecord = DownloadedVideoRecord(
+                clipID: clipID,
+                titleLabel: "X 推文 \(validated.statusID)",
+                sourceKind: .xTweet,
+                state: .queued,
+                remoteVideoURLString: validated.saveEndpointURL.absoluteString,
+                originalPageURLString: validated.canonicalTweetURL.absoluteString
+            )
+
+        case .xvideos(let eid, let pageURL):
+            newRecord = DownloadedVideoRecord(
+                clipID: clipID,
+                titleLabel: "XVideos #\(eid)",
+                sourceKind: .xvideos,
+                state: .queued,
+                remoteVideoURLString: pageURL.absoluteString,
+                originalPageURLString: pageURL.absoluteString
+            )
+        }
+
         modelContext.insert(newRecord)
         try? modelContext.save()
         reloadFromDisk()
         scheduleQueuedTasksIfNeeded()
+        return target
+    }
+
+    @discardableResult
+    func enqueueTweetURL(_ rawInput: String) throws -> ValidatedTweetURL {
+        let validated = try TweetURLValidator.validate(rawInput)
+        _ = try enqueueExternalVideoURL(rawInput)
         return validated
     }
 
@@ -212,6 +249,9 @@ final class DownloadManager {
 
     func pauseDownload(clipID: String) {
         guard let rec = record(for: clipID) else { return }
+        if let resolveTask = resolvingTasks.removeValue(forKey: clipID) {
+            resolveTask.cancel()
+        }
         if let task = activeTasks.removeValue(forKey: clipID) {
             taskIDToClipID.removeValue(forKey: task.taskIdentifier)
             task.cancel { [weak self] data in
@@ -249,6 +289,9 @@ final class DownloadManager {
     }
 
     func deleteDownload(clipID: String) {
+        if let resolveTask = resolvingTasks.removeValue(forKey: clipID) {
+            resolveTask.cancel()
+        }
         if let task = activeTasks.removeValue(forKey: clipID) {
             taskIDToClipID.removeValue(forKey: task.taskIdentifier)
             task.cancel()
@@ -297,12 +340,12 @@ final class DownloadManager {
     // MARK: - Queue Scheduling
 
     private func scheduleQueuedTasksIfNeeded() {
-        let activeCount = activeTasks.count
+        let activeCount = activeTasks.count + resolvingTasks.count
         guard activeCount < maxConcurrentDownloads else { return }
 
         let availableSlots = maxConcurrentDownloads - activeCount
         let queued = records
-            .filter { $0.state == .queued && activeTasks[$0.clipID] == nil }
+            .filter { $0.state == .queued && activeTasks[$0.clipID] == nil && resolvingTasks[$0.clipID] == nil }
             .sorted { $0.createdAt < $1.createdAt }
             .prefix(availableSlots)
 
@@ -313,6 +356,76 @@ final class DownloadManager {
 
     private func startTask(for rec: DownloadedVideoRecord) {
         let clipID = rec.clipID
+
+        // XVideos requires resolving a fresh signed MP4 CDN URL if no recent resumeData is held
+        if (rec.sourceKind == .xvideos || clipID.hasPrefix("xvideos:")) && resumeDataStore[clipID] == nil {
+            rec.state = .downloading
+            rec.errorMessage = nil
+            liveProgress[clipID] = DownloadLiveProgress(receivedBytes: 0, expectedBytes: 0)
+            try? modelContext.save()
+            reloadFromDisk()
+
+            let lookupTarget = rec.originalPageURLString ?? clipID
+            let resolveTask = Task { [weak self] in
+                do {
+                    let stream = try await XVideosStreamResolver.shared.resolve(rawURLOrID: lookupTarget)
+                    guard !Task.isCancelled else { return }
+                    guard let self else { return }
+                    self.resolvingTasks.removeValue(forKey: clipID)
+
+                    guard let currentRec = self.record(for: clipID), currentRec.state == .downloading else {
+                        return
+                    }
+                    guard let mp4URL = stream.preferredDownloadURL else {
+                        currentRec.state = .failed
+                        currentRec.errorMessage = "该视频未提供可下载的 MP4 直链"
+                        self.liveProgress.removeValue(forKey: clipID)
+                        try? self.modelContext.save()
+                        self.reloadFromDisk()
+                        self.scheduleQueuedTasksIfNeeded()
+                        return
+                    }
+
+                    if let resolvedTitle = stream.title, !resolvedTitle.isEmpty,
+                       currentRec.titleLabel.hasPrefix("XVideos #") {
+                        currentRec.titleLabel = resolvedTitle
+                    }
+                    if let dur = stream.durationSeconds, dur > 0 {
+                        currentRec.durationSeconds = dur
+                    }
+                    if let thumb = stream.thumbnailURL {
+                        currentRec.directCoverURLString = thumb.absoluteString
+                        if self.localCoverFileURL(for: clipID) == nil {
+                            Task {
+                                if let coverData = await CoverImageCache.shared.cachedData(for: thumb) {
+                                    await self.saveCoverData(coverData, for: clipID)
+                                }
+                            }
+                        }
+                    }
+
+                    currentRec.remoteVideoURLString = mp4URL.absoluteString
+                    try? self.modelContext.save()
+                    self.launchURLSessionDownload(for: currentRec, resolvedURL: mp4URL)
+                } catch {
+                    guard !Task.isCancelled else { return }
+                    guard let self else { return }
+                    self.resolvingTasks.removeValue(forKey: clipID)
+                    if let currentRec = self.record(for: clipID) {
+                        currentRec.state = .failed
+                        currentRec.errorMessage = error.localizedDescription
+                        try? self.modelContext.save()
+                    }
+                    self.liveProgress.removeValue(forKey: clipID)
+                    self.reloadFromDisk()
+                    self.scheduleQueuedTasksIfNeeded()
+                }
+            }
+
+            resolvingTasks[clipID] = resolveTask
+            return
+        }
+
         guard let remoteURL = URL(string: rec.remoteVideoURLString) else {
             rec.state = .failed
             rec.errorMessage = "下载地址无效"
@@ -321,11 +434,16 @@ final class DownloadManager {
             return
         }
 
+        launchURLSessionDownload(for: rec, resolvedURL: remoteURL)
+    }
+
+    private func launchURLSessionDownload(for rec: DownloadedVideoRecord, resolvedURL: URL) {
+        let clipID = rec.clipID
         let task: URLSessionDownloadTask
         if let resumeData = resumeDataStore.removeValue(forKey: clipID) {
             task = session.downloadTask(withResumeData: resumeData)
         } else {
-            var request = URLRequest(url: remoteURL)
+            var request = URLRequest(url: resolvedURL)
             request.setValue(nil, forHTTPHeaderField: "Referer")
             task = session.downloadTask(with: request)
         }
@@ -406,7 +524,6 @@ final class DownloadManager {
             reloadFromDisk()
             scheduleQueuedTasksIfNeeded()
 
-            // Inspect video duration and generate thumbnail if missing
             Task {
                 await enrichCompletedVideoMetadata(clipID: clipID, videoFileURL: destinationURL)
             }
@@ -448,6 +565,7 @@ final class DownloadManager {
     private func cleanupTaskBookkeeping(taskID: Int, clipID: String) {
         taskIDToClipID.removeValue(forKey: taskID)
         activeTasks.removeValue(forKey: clipID)
+        resolvingTasks.removeValue(forKey: clipID)
         liveProgress.removeValue(forKey: clipID)
     }
 
@@ -547,7 +665,6 @@ private final class DownloadSessionBridge: NSObject, URLSessionDownloadDelegate,
         downloadTask: URLSessionDownloadTask,
         didFinishDownloadingTo location: URL
     ) {
-        // Must move temporary file synchronously before URLSession deletes `location`!
         let stagingDir = FileManager.default.temporaryDirectory.appendingPathComponent("TwiClipStaging", isDirectory: true)
         try? FileManager.default.createDirectory(at: stagingDir, withIntermediateDirectories: true)
         let stagedURL = stagingDir.appendingPathComponent(UUID().uuidString + ".mp4")

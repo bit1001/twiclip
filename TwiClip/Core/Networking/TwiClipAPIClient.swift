@@ -32,7 +32,7 @@ enum TwiClipAPIError: LocalizedError {
         case .httpStatus(let code):
             return "服务器返回异常状态（HTTP \(code)）"
         case .videoNotFoundInTweet:
-            return "未在该推文中找到可下载的公开视频"
+            return "未找到可播放或可下载的公开视频源"
         case .decodingFailure(let detail):
             return "响应数据解析失败：\(detail)"
         }
@@ -60,15 +60,18 @@ final class TwiClipAPIClient: TwiClipAPIServiceProtocol, Sendable {
 
     private let baseURL: URL
     private let pektinoBaseURL: URL
+    private let xvideosBaseURL: URL
     private let session: URLSession
 
     init(
         baseURL: URL = TwiClipConstants.baseURL,
         pektinoBaseURL: URL = TwiClipConstants.pektinoBaseURL,
+        xvideosBaseURL: URL = TwiClipConstants.xvideosBaseURL,
         session: URLSession? = nil
     ) {
         self.baseURL = baseURL
         self.pektinoBaseURL = pektinoBaseURL
+        self.xvideosBaseURL = xvideosBaseURL
         if let session {
             self.session = session
         } else {
@@ -77,7 +80,7 @@ final class TwiClipAPIClient: TwiClipAPIServiceProtocol, Sendable {
             config.timeoutIntervalForResource = 60
             config.httpShouldSetCookies = false
             config.httpAdditionalHeaders = [
-                "Accept": "application/json",
+                "Accept": "application/json,text/html;q=0.9,*/*;q=0.8",
                 "User-Agent": TwiClipConstants.userAgent
             ]
             self.session = URLSession(configuration: config, delegate: NoRefererRedirectDelegate.shared, delegateQueue: nil)
@@ -97,8 +100,13 @@ final class TwiClipAPIClient: TwiClipAPIServiceProtocol, Sendable {
 
         case .pektino:
             return try await fetchPektinoClips(query: query)
+
+        case .xvideos:
+            return try await fetchXVideosClips(query: query)
         }
     }
+
+    // MARK: - Pektino
 
     private func fetchPektinoClips(query: ClipFeedQuery) async throws -> ClipListResponse {
         let trimmedSearch = query.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -145,6 +153,82 @@ final class TwiClipAPIClient: TwiClipAPIServiceProtocol, Sendable {
             : (raw.currentPage < raw.lastPage && !mapped.isEmpty)
         return ClipListResponse(total: raw.total, items: mapped, hasNextPage: hasMore)
     }
+
+    // MARK: - XVideos
+
+    private func fetchXVideosClips(query: ClipFeedQuery) async throws -> ClipListResponse {
+        let trimmedSearch = query.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        // Direct XVideos URL or `xvideos:<eid>` pasted in search box
+        if !trimmedSearch.isEmpty,
+           let directTarget = XVideosParser.extractVideoTarget(from: trimmedSearch, baseURL: xvideosBaseURL) {
+            let resolved = try await XVideosStreamResolver.shared.resolve(
+                eid: directTarget.eid,
+                pageURL: directTarget.canonicalPageURL
+            )
+            let singleItem = ClipItem(
+                id: "xvideos:\(resolved.eid)",
+                source: .xvideos,
+                rank: 1,
+                likes: 0,
+                views: 0,
+                durationSeconds: resolved.durationSeconds,
+                page: resolved.canonicalPageURL.absoluteString,
+                directCoverURLString: resolved.thumbnailURL?.absoluteString,
+                directVideoURLString: nil,
+                directTweetURLString: resolved.canonicalPageURL.absoluteString,
+                authorHandle: resolved.uploaderName,
+                title: resolved.title
+            )
+            return ClipListResponse(total: 1, items: [singleItem], hasNextPage: false)
+        }
+
+        guard let url = query.xvideosEndpointURL(baseURL: xvideosBaseURL) else {
+            throw TwiClipAPIError.invalidEndpoint
+        }
+
+        var request = URLRequest(url: url)
+        request.httpMethod = "GET"
+        request.setValue("text/html,application/xhtml+xml,*/*;q=0.8", forHTTPHeaderField: "Accept")
+        request.setValue(nil, forHTTPHeaderField: "Referer")
+
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await XVideosStreamResolver.fetchWithSingleRetry(request: request, session: session)
+        } catch {
+            throw TwiClipAPIError.networkFailure(error.localizedDescription)
+        }
+
+        if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            if http.statusCode == 404 {
+                return ClipListResponse(total: 0, items: [], hasNextPage: false)
+            }
+            throw TwiClipAPIError.httpStatus(http.statusCode)
+        }
+
+        let html = String(decoding: data, as: UTF8.self)
+        let showsRank = query.board.showsRankBadge(for: .xvideos) && trimmedSearch.isEmpty
+        let parsed = XVideosParser.parseListingHTML(
+            html,
+            baseRank: max(0, query.offset),
+            showsRank: showsRank,
+            baseURL: xvideosBaseURL
+        )
+
+        let hasMore = (parsed.nextPagePath != nil) && !parsed.items.isEmpty
+        let estimatedTotal = hasMore ? max(query.offset + parsed.items.count + 27, 1000) : (query.offset + parsed.items.count)
+
+        return ClipListResponse(
+            total: estimatedTotal,
+            items: parsed.items,
+            hasNextPage: hasMore,
+            nextPagePath: parsed.nextPagePath,
+            discoveredTags: parsed.discoveredCategories.isEmpty ? nil : parsed.discoveredCategories
+        )
+    }
+
+    // MARK: - Tags & Favorites & Telemetry
 
     func fetchPektinoTags() async throws -> [PektinoTag] {
         let url = pektinoBaseURL.appendingPathComponent("api/tags")
@@ -255,7 +339,7 @@ final class TwiClipAPIClient: TwiClipAPIServiceProtocol, Sendable {
         let data: Data
         let response: URLResponse
         do {
-            (data, response) = try await session.data(for: request)
+            (data, response) = try await XVideosStreamResolver.fetchWithSingleRetry(request: request, session: session)
         } catch {
             throw TwiClipAPIError.networkFailure(error.localizedDescription)
         }

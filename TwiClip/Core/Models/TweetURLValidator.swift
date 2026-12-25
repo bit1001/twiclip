@@ -14,6 +14,29 @@ struct ValidatedTweetURL: Equatable, Sendable {
     }
 }
 
+enum DirectVideoDownloadTarget: Equatable, Sendable {
+    case xTweet(ValidatedTweetURL)
+    case xvideos(eid: String, canonicalPageURL: URL)
+
+    var clipIdentifier: String {
+        switch self {
+        case .xTweet(let tweet):
+            return tweet.clipIdentifier
+        case .xvideos(let eid, _):
+            return "xvideos:\(eid)"
+        }
+    }
+
+    var displaySummary: String {
+        switch self {
+        case .xTweet(let tweet):
+            return "X 推文 ID: \(tweet.statusID)"
+        case .xvideos(let eid, _):
+            return "XVideos 视频 ID: \(eid)"
+        }
+    }
+}
+
 enum TweetURLValidationError: LocalizedError, Equatable {
     case emptyInput
     case invalidURL
@@ -23,25 +46,44 @@ enum TweetURLValidationError: LocalizedError, Equatable {
     var errorDescription: String? {
         switch self {
         case .emptyInput:
-            return "请输入或粘贴 X / Twitter 推文链接"
+            return "请输入或粘贴 X / Twitter 或 XVideos 视频链接"
         case .invalidURL:
-            return "未识别到有效的 HTTPS 链接"
+            return "未识别到有效的视频网页链接"
         case .unsupportedHost:
-            return "仅支持 x.com 或 twitter.com 域名的公开推文链接"
+            return "仅支持 x.com / twitter.com 推文链接或 xvideos.com 视频链接"
         case .missingStatusID:
-            return "链接中未包含有效的推文状态 ID（形如 /status/123456...）"
+            return "链接中未包含有效的视频 ID（如 /status/123... 或 /video.abc...）"
         }
     }
 }
 
 enum TweetURLValidator {
-    private static let allowedHosts: Set<String> = [
+    private static let allowedXHosts: Set<String> = [
         "x.com",
         "www.x.com",
         "twitter.com",
         "www.twitter.com",
         "mobile.twitter.com"
     ]
+
+    /// Validates either an X/Twitter post URL or an XVideos video URL from raw user text.
+    static func validateAnyVideoURL(
+        _ rawInput: String,
+        twiclipBaseURL: URL = TwiClipConstants.baseURL,
+        xvideosBaseURL: URL = TwiClipConstants.xvideosBaseURL
+    ) throws -> DirectVideoDownloadTarget {
+        let trimmed = rawInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            throw TweetURLValidationError.emptyInput
+        }
+
+        if let xvTarget = XVideosParser.extractVideoTarget(from: trimmed, baseURL: xvideosBaseURL) {
+            return .xvideos(eid: xvTarget.eid, canonicalPageURL: xvTarget.canonicalPageURL)
+        }
+
+        let tweet = try validate(trimmed, baseURL: twiclipBaseURL)
+        return .xTweet(tweet)
+    }
 
     /// Extracts and validates an X/Twitter post URL from raw user text (supports full share text containing a URL).
     static func validate(_ rawInput: String, baseURL: URL = TwiClipConstants.baseURL) throws -> ValidatedTweetURL {
@@ -58,11 +100,10 @@ enum TweetURLValidator {
             throw TweetURLValidationError.invalidURL
         }
 
-        guard allowedHosts.contains(host) else {
+        guard allowedXHosts.contains(host) else {
             throw TweetURLValidationError.unsupportedHost
         }
 
-        // Match /^\/(?:[^/]+\/|i\/web\/)?status\/(\d+)(?:\/.*)?$/
         let pathSegments = components.path
             .split(separator: "/", omittingEmptySubsequences: true)
             .map(String.init)

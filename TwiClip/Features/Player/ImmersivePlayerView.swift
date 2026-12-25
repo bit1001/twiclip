@@ -197,12 +197,13 @@ struct ImmersivePlayerView: View {
                     Button {
                         openURL(clip.tweetRedirectURL)
                     } label: {
-                        Label("在 X 打开原推文", systemImage: "arrow.up.right.square")
+                        Label(clip.source == .xvideos ? "在浏览器打开原网页" : "在 X 打开原推文", systemImage: "arrow.up.right.square")
                     }
 
                     Button {
-                        UIPasteboard.general.string = clip.streamURL.absoluteString
-                        toastManager.show("已复制视频播放链接", style: .info)
+                        let copyStr = clip.source == .xvideos ? clip.tweetRedirectURL.absoluteString : clip.streamURL.absoluteString
+                        UIPasteboard.general.string = copyStr
+                        toastManager.show("已复制视频链接", style: .info)
                     } label: {
                         Label("复制视频链接", systemImage: "doc.on.doc")
                     }
@@ -219,8 +220,24 @@ struct ImmersivePlayerView: View {
         .padding(.top, 8)
     }
 
+    private func sourceTagColor(for source: VideoSiteSource) -> Color {
+        switch source {
+        case .twiclip: return Color.blue.opacity(0.78)
+        case .pektino: return Color.purple.opacity(0.78)
+        case .xvideos: return Color.red.opacity(0.78)
+        }
+    }
+
     private func bottomMetadataAndScrubber(for clip: ClipItem) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 8) {
+            if let title = clip.title, !title.isEmpty {
+                Text(title)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .lineLimit(2)
+                    .shadow(color: .black.opacity(0.5), radius: 3)
+            }
+
             HStack(spacing: 8) {
                 if let rankText = clip.formattedRank {
                     Text("#\(rankText)")
@@ -236,10 +253,19 @@ struct ImmersivePlayerView: View {
                     .foregroundStyle(.white)
                     .padding(.horizontal, 7)
                     .padding(.vertical, 3)
-                    .background(clip.source == .pektino ? Color.purple.opacity(0.75) : Color.blue.opacity(0.75), in: Capsule())
+                    .background(sourceTagColor(for: clip.source), in: Capsule())
+
+                if let quality = clip.qualityBadge, !quality.isEmpty {
+                    Text(quality)
+                        .font(.system(size: 10, weight: .heavy))
+                        .foregroundStyle(.cyan)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(.black.opacity(0.55), in: Capsule())
+                }
 
                 if let author = clip.authorHandle, !author.isEmpty {
-                    Text("@\(author)")
+                    Text(clip.source == .xvideos ? author : "@\(author)")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.cyan)
                         .lineLimit(1)
@@ -248,11 +274,6 @@ struct ImmersivePlayerView: View {
                 Label("\(clip.formattedViews) 播放", systemImage: "play.fill")
                     .font(.caption.weight(.medium))
                     .foregroundStyle(.white.opacity(0.88))
-
-                Text("ID: \(clip.displayShortID)")
-                    .font(.caption2)
-                    .foregroundStyle(.white.opacity(0.6))
-                    .lineLimit(1)
             }
 
             // Quick ±10s & Scrubber
@@ -334,7 +355,7 @@ struct ImmersivePlayerView: View {
                         .frame(width: 46, height: 46)
                         .background(.ultraThinMaterial, in: Circle())
 
-                    Text(clip.formattedLikes)
+                    Text((clip.source == .xvideos && clip.likes == 0) ? "收藏" : clip.formattedLikes)
                         .font(.caption2.weight(.bold))
                         .monospacedDigit()
                         .foregroundStyle(.white)

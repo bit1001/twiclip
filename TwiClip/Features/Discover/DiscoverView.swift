@@ -37,14 +37,6 @@ struct DiscoverView: View {
             .background(Color(red: 0.047, green: 0.055, blue: 0.075))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    if viewModel.totalCount > 0 {
-                        Text("\(viewModel.totalCount.formatted()) 视频")
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(.secondary)
-                    }
-                }
-
                 ToolbarItem(placement: .principal) {
                     sourceSwitcherPill
                 }
@@ -57,12 +49,12 @@ struct DiscoverView: View {
                     } label: {
                         Image(systemName: showSearchField ? "magnifyingglass.circle.fill" : "magnifyingglass")
                     }
-                    .accessibilityLabel("按视频 ID 搜索")
+                    .accessibilityLabel("搜索视频")
 
                     Button(action: onOpenTweetExtractor) {
-                        Label("X 链接下载", systemImage: "link.badge.plus")
+                        Label("链接下载", systemImage: "link.badge.plus")
                     }
-                    .accessibilityLabel("粘贴 X 推文链接下载视频")
+                    .accessibilityLabel("粘贴链接下载视频")
                 }
             }
             .task {
@@ -83,10 +75,10 @@ struct DiscoverView: View {
         }
     }
 
-    // MARK: - Top Source Switcher
+    // MARK: - Top 3-Source Switcher
 
     private var sourceSwitcherPill: some View {
-        HStack(spacing: 3) {
+        HStack(spacing: 2) {
             ForEach(VideoSiteSource.allCases) { source in
                 let isSelected = viewModel.selectedSource == source
                 Button {
@@ -100,7 +92,7 @@ struct DiscoverView: View {
                     Text(source.displayName)
                         .font(.caption.weight(isSelected ? .bold : .medium))
                         .foregroundStyle(isSelected ? .white : .secondary)
-                        .padding(.horizontal, 11)
+                        .padding(.horizontal, 10)
                         .padding(.vertical, 5)
                         .background(
                             isSelected ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(Color.clear),
@@ -154,11 +146,12 @@ struct DiscoverView: View {
 
     private var filterToolbar: some View {
         let source = viewModel.selectedSource
+        let hasSearch = viewModel.hasNonEmptySearch
 
         return ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
                 // Sort Menu
-                if viewModel.selectedBoard.isSortLocked(for: source) {
+                if viewModel.selectedBoard.isSortLocked(for: source, hasSearchQuery: hasSearch) {
                     Label(
                         viewModel.selectedSort.displayTitle(for: viewModel.selectedBoard, source: source),
                         systemImage: viewModel.selectedBoard.iconName
@@ -170,7 +163,7 @@ struct DiscoverView: View {
                     .background(Color.orange.opacity(0.14), in: Capsule())
                 } else {
                     Menu {
-                        ForEach(viewModel.selectedBoard.availableSorts(for: source)) { option in
+                        ForEach(viewModel.selectedBoard.availableSorts(for: source, hasSearchQuery: hasSearch)) { option in
                             Button {
                                 viewModel.updateSort(option)
                             } label: {
@@ -186,13 +179,13 @@ struct DiscoverView: View {
                         FilterChipLabel(
                             icon: "arrow.up.arrow.down",
                             title: viewModel.selectedSort.displayTitle(for: viewModel.selectedBoard, source: source),
-                            isActive: viewModel.selectedSort != viewModel.selectedBoard.defaultSort(for: source)
+                            isActive: viewModel.selectedSort != viewModel.selectedBoard.defaultSort(for: source, hasSearchQuery: hasSearch)
                         )
                     }
                 }
 
-                // Pektino Category Tag Menu
-                if source == .pektino {
+                // Category Tag Menu (Pektino & XVideos)
+                if source == .pektino || source == .xvideos {
                     Menu {
                         Button {
                             viewModel.updateCategory("")
@@ -205,9 +198,9 @@ struct DiscoverView: View {
                             }
                         }
 
-                        if !viewModel.pektinoTags.isEmpty {
+                        if !viewModel.activeCategoryTags.isEmpty {
                             Divider()
-                            ForEach(viewModel.pektinoTags) { tag in
+                            ForEach(viewModel.activeCategoryTags) { tag in
                                 Button {
                                     viewModel.updateCategory(tag.code)
                                 } label: {
@@ -288,6 +281,13 @@ struct DiscoverView: View {
                     }
                     .buttonStyle(.plain)
                 }
+
+                if viewModel.totalCount > 0 && source != .xvideos {
+                    Text("共 \(viewModel.totalCount.formatted()) 条")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .padding(.leading, 4)
+                }
             }
             .padding(.horizontal, 12)
             .padding(.bottom, 8)
@@ -295,9 +295,15 @@ struct DiscoverView: View {
     }
 
     private var searchInputBar: some View {
-        let placeholder = viewModel.selectedSource == .pektino
-            ? "输入 Pektino 视频代码 (如 Mx-wi6e-o4g698nn)…"
-            : "输入 TwiClip 视频条目 ID 搜索…"
+        let placeholder: String
+        switch viewModel.selectedSource {
+        case .twiclip:
+            placeholder = "输入 TwiClip 视频条目 ID 搜索…"
+        case .pektino:
+            placeholder = "输入 Pektino 视频代码 (如 Mx-wi6e-o4g698nn)…"
+        case .xvideos:
+            placeholder = "输入任意关键词搜索，或粘贴 XVideos 链接…"
+        }
 
         return HStack(spacing: 8) {
             Image(systemName: "magnifyingglass")
@@ -376,7 +382,7 @@ struct DiscoverView: View {
                     ForEach(visible) { item in
                         ClipGridCardView(
                             item: item,
-                            showsRank: viewModel.selectedBoard.showsRankBadge(for: source),
+                            showsRank: viewModel.selectedBoard.showsRankBadge(for: source) && !viewModel.hasNonEmptySearch,
                             showsSourceBadge: false,
                             isFavorited: favoritesStore.isFavorite(item.id),
                             downloadState: downloadManager.record(for: item.id)?.state,

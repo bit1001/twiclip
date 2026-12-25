@@ -17,6 +17,8 @@ final class FavoriteClipRecord {
     var directVideoURLString: String?
     var directTweetURLString: String?
     var authorHandle: String?
+    var videoTitle: String?
+    var qualityBadge: String?
     var favoritedAt: Date
 
     init(
@@ -34,6 +36,8 @@ final class FavoriteClipRecord {
         directVideoURLString: String? = nil,
         directTweetURLString: String? = nil,
         authorHandle: String? = nil,
+        videoTitle: String? = nil,
+        qualityBadge: String? = nil,
         favoritedAt: Date = .now
     ) {
         self.clipID = clipID
@@ -50,6 +54,8 @@ final class FavoriteClipRecord {
         self.directVideoURLString = directVideoURLString
         self.directTweetURLString = directTweetURLString
         self.authorHandle = authorHandle
+        self.videoTitle = videoTitle
+        self.qualityBadge = qualityBadge
         self.favoritedAt = favoritedAt
     }
 
@@ -69,6 +75,8 @@ final class FavoriteClipRecord {
             directVideoURLString: item.directVideoURLString,
             directTweetURLString: item.directTweetURLString,
             authorHandle: item.authorHandle,
+            videoTitle: item.title,
+            qualityBadge: item.qualityBadge,
             favoritedAt: favoritedAt
         )
     }
@@ -78,7 +86,9 @@ final class FavoriteClipRecord {
             if let raw = sourceRaw, let parsed = VideoSiteSource(rawValue: raw) {
                 return parsed
             }
-            return clipID.hasPrefix("pektino:") ? .pektino : .twiclip
+            if clipID.hasPrefix("xvideos:") { return .xvideos }
+            if clipID.hasPrefix("pektino:") { return .pektino }
+            return .twiclip
         }
         set {
             sourceRaw = newValue.rawValue
@@ -113,6 +123,12 @@ final class FavoriteClipRecord {
         if let author = item.authorHandle {
             self.authorHandle = author
         }
+        if let title = item.title {
+            self.videoTitle = title
+        }
+        if let badge = item.qualityBadge {
+            self.qualityBadge = badge
+        }
     }
 
     func toClipItem(rank: Int? = nil) -> ClipItem {
@@ -131,7 +147,9 @@ final class FavoriteClipRecord {
             directCoverURLString: directCoverURLString,
             directVideoURLString: directVideoURLString,
             directTweetURLString: directTweetURLString,
-            authorHandle: authorHandle
+            authorHandle: authorHandle,
+            title: videoTitle,
+            qualityBadge: qualityBadge
         )
     }
 }
@@ -139,12 +157,14 @@ final class FavoriteClipRecord {
 enum DownloadSourceKind: String, Codable, Sendable {
     case twiclip = "twiclip"
     case pektino = "pektino"
+    case xvideos = "xvideos"
     case xTweet = "xTweet"
 
     var label: String {
         switch self {
         case .twiclip: return "TwiClip"
         case .pektino: return "Pektino"
+        case .xvideos: return "XVideos"
         case .xTweet: return "X 推文解析"
         }
     }
@@ -239,7 +259,15 @@ final class DownloadedVideoRecord {
     }
 
     func toClipItem() -> ClipItem {
-        let mappedSource: VideoSiteSource = (sourceKind == .pektino || clipID.hasPrefix("pektino:")) ? .pektino : .twiclip
+        let mappedSource: VideoSiteSource
+        if sourceKind == .xvideos || clipID.hasPrefix("xvideos:") {
+            mappedSource = .xvideos
+        } else if sourceKind == .pektino || clipID.hasPrefix("pektino:") {
+            mappedSource = .pektino
+        } else {
+            mappedSource = .twiclip
+        }
+
         return ClipItem(
             id: clipID,
             source: mappedSource,
@@ -252,8 +280,9 @@ final class DownloadedVideoRecord {
             durationSeconds: durationSeconds,
             page: originalPageURLString,
             directCoverURLString: directCoverURLString,
-            directVideoURLString: remoteVideoURLString,
-            directTweetURLString: originalPageURLString
+            directVideoURLString: mappedSource == .xvideos ? nil : remoteVideoURLString,
+            directTweetURLString: originalPageURLString,
+            title: titleLabel
         )
     }
 }
