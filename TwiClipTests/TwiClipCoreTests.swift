@@ -1,5 +1,7 @@
 import AVFoundation
+import CoreMedia
 import SwiftData
+import VideoToolbox
 import XCTest
 @testable import TwiClip
 
@@ -196,7 +198,7 @@ final class TwiClipCoreTests: XCTestCase {
     }
 
     func testMPEGTSMP4RemuxerProducesPlayableDualTrackMP4() async throws {
-        let tsStream = Self.makeSyntheticMPEGTSTestStream()
+        let tsStream = try Self.makeSyntheticMPEGTSTestStream()
         let outURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("remux_test_\(UUID().uuidString).mp4")
         defer { try? FileManager.default.removeItem(at: outURL) }
@@ -261,28 +263,137 @@ final class TwiClipCoreTests: XCTestCase {
         XCTAssertEqual(onlyPinse.map(\.id), ["91pinse:478452"])
     }
 
-    // MARK: - Synthetic MPEG-TS H.264 + ADTS AAC Test Fixture Builder
+    // MARK: - Real VideoToolbox H.264 + ADTS AAC MPEG-TS Test Fixture Builder
 
-    private static func makeSyntheticMPEGTSTestStream() -> Data {
-        func packTSPacket(pid: Int, cc: Int, payload: Data) -> Data {
-            var pkt = Data(repeating: 0xFF, count: 188)
-            pkt[0] = 0x47
-            pkt[1] = UInt8(0x40 | ((pid >> 8) & 0x1F)) // PUSI = 1
-            pkt[2] = UInt8(pid & 0xFF)
-            let padNeeded = 184 - payload.count
-            if padNeeded > 0 {
-                pkt[3] = UInt8(0x30 | (cc & 0x0F)) // adaptation + payload
-                pkt[4] = UInt8(padNeeded - 1)
-                if padNeeded >= 2 {
-                    pkt[5] = 0x00
+    private static func encodeRealH264Frames() throws -> (sps: Data, pps: Data, idrSlices: [Data]) {
+        final class Box: @unchecked Sendable {
+            var sps: Data?
+            var pps: Data?
+            var slices: [Data] = []
+        }
+        let box = Box()
+
+        var session: VTCompressionSession?
+        let statusCreate = VTCompressionSessionCreate(
+            allocator: kCFAllocatorDefault,
+            width: 64,
+            height: 64,
+            codecType: kCMVideoCodecType_H264,
+            encoderSpecification: nil,
+            imageBufferAttributes: nil,
+            compressedDataAllocator: nil,
+            outputCallback: nil,
+            refcon: nil,
+            compressionSessionOut: &session
+        )
+        guard statusCreate == noErr, let compSession = session else {
+            throw NSError(domain: "TestH264", code: Int(statusCreate))
+        }
+        defer { VTCompressionSessionInvalidate(compSession) }
+
+        VTSessionSetProperty(compSession, key: kVTCompressionPropertyKey_RealTime, value: kCFBooleanFalse)
+        VTSessionSetProperty(compSession, key: kVTCompressionPropertyKey_AllowFrameReordering, value: kCFBooleanFalse)
+        VTCompressionSessionPrepareToEncodeFrames(compSession)
+
+        for idx in 0..<2 {
+            var pixelBuffer: CVPixelBuffer?
+            CVPixelBufferCreate(kCFAllocatorDefault, 64, 64, kCVPixelFormatType_32BGRA, nil, &pixelBuffer)
+            guard let pb = pixelBuffer else { continue }
+
+            let pts = CMTime(value: Int64(idx * 3000), timescale: 90_000)
+            let dur = CMTime(value: 3000, timescale: 90_000)
+            let props: CFDictionary = [kVTEncodeFrameOptionKey_ForceKeyFrame as String: true] as CFDictionary
+
+            VTCompressionSessionEncodeFrame(
+                compSession,
+                imageBuffer: pb,
+                presentationTimeStamp: pts,
+                duration: dur,
+                frameProperties: props,
+                infoFlagsOut: nil
+            ) { status, _, sampleBuffer in
+                guard status == noErr, let sb = sampleBuffer else { return }
+                if box.sps == nil, let fmt = CMSampleBufferGetFormatDescription(sb) {
+                    var spsPtr: UnsafePointer<UInt8>?
+                    var spsLen: Int = 0
+                    var ppsPtr: UnsafePointer<UInt8>?
+                    var ppsLen: Int = 0
+                    if CMVideoFormatDescriptionGetH264ParameterSetAtIndex(fmt, parameterSetIndex: 0, parameterSetPointerOut: &spsPtr, parameterSetSizeOut: &spsLen, parameterSetCountOut: nil, nalUnitHeaderLengthOut: nil) == noErr,
+                       let sp = spsPtr {
+                        box.sps = Data(bytes: sp, count: spsLen)
+                    }
+                    if CMVideoFormatDescriptionGetH264ParameterSetAtIndex(fmt, parameterSetIndex: 1, parameterSetPointerOut: &ppsPtr, parameterSetSizeOut: &ppsLen, parameterSetCountOut: nil, nalUnitHeaderLengthOut: nil) == noErr,
+                       let pp = ppsPtr {
+                        box.pps = Data(bytes: pp, count: ppsLen)
+                    }
                 }
-                let dataStart = 4 + padNeeded
-                pkt.replaceSubrange(dataStart..<188, with: payload)
-            } else {
-                pkt[3] = UInt8(0x10 | (cc & 0x0F))
-                pkt.replaceSubrange(4..<188, with: payload.prefix(184))
+                if let dataBuf = CMSampleBufferGetDataBuffer(sb) {
+                    let totalLen = CMBlockBufferGetDataLength(dataBuf)
+                    var avccBytes = Data(count: totalLen)
+                    _ = avccBytes.withUnsafeMutableBytes { raw in
+                        CMBlockBufferCopyDataBytes(dataBuf, atOffset: 0, dataLength: totalLen, destination: raw.baseAddress!)
+                    }
+                    // Convert length-prefixed AVCC NALUs into raw NALU slices
+                    var cursor = 0
+                    while cursor + 4 <= avccBytes.count {
+                        let naluLen = (Int(avccBytes[cursor]) << 24)
+                            | (Int(avccBytes[cursor + 1]) << 16)
+                            | (Int(avccBytes[cursor + 2]) << 8)
+                            | Int(avccBytes[cursor + 3])
+                        cursor += 4
+                        if naluLen > 0, cursor + naluLen <= avccBytes.count {
+                            let nalu = avccBytes.subdata(in: cursor..<(cursor + naluLen))
+                            let nType = Int(nalu[0] & 0x1F)
+                            if nType == 5 || nType == 1 {
+                                box.slices.append(nalu)
+                            }
+                            cursor += naluLen
+                        } else {
+                            break
+                        }
+                    }
+                }
             }
-            return pkt
+        }
+        VTCompressionSessionCompleteFrames(compSession, untilPresentationTimeStamp: .invalid)
+
+        let validSPS = try XCTUnwrap(box.sps)
+        let validPPS = try XCTUnwrap(box.pps)
+        XCTAssertFalse(box.slices.isEmpty)
+        return (validSPS, validPPS, box.slices)
+    }
+
+    private static func makeSyntheticMPEGTSTestStream() throws -> Data {
+        func appendMultiPacketTS(pid: Int, payload: Data, cc: inout Int, into out: inout Data) {
+            var cursor = 0
+            var first = true
+            while cursor < payload.count {
+                let remaining = payload.count - cursor
+                var pkt = Data(repeating: 0xFF, count: 188)
+                pkt[0] = 0x47
+                let pusiBit: Int = first ? 0x40 : 0x00
+                pkt[1] = UInt8(pusiBit | ((pid >> 8) & 0x1F))
+                pkt[2] = UInt8(pid & 0xFF)
+
+                if remaining >= 184 {
+                    pkt[3] = UInt8(0x10 | (cc & 0x0F))
+                    pkt.replaceSubrange(4..<188, with: payload.subdata(in: cursor..<(cursor + 184)))
+                    cursor += 184
+                } else {
+                    let padNeeded = 184 - remaining
+                    pkt[3] = UInt8(0x30 | (cc & 0x0F))
+                    pkt[4] = UInt8(padNeeded - 1)
+                    if padNeeded >= 2 {
+                        pkt[5] = 0x00
+                    }
+                    let dataStart = 4 + padNeeded
+                    pkt.replaceSubrange(dataStart..<188, with: payload.subdata(in: cursor..<payload.count))
+                    cursor = payload.count
+                }
+                cc = (cc + 1) & 0x0F
+                first = false
+                out.append(pkt)
+            }
         }
 
         func encodePTS(_ pts: Int64, markerTop: UInt8 = 0x20) -> [UInt8] {
@@ -300,52 +411,53 @@ final class TwiClipCoreTests: XCTestCase {
             ]
         }
 
+        let encoded = try encodeRealH264Frames()
         var stream = Data()
+        var patCC = 0
+        var pmtCC = 0
+        var vidCC = 0
+        var audCC = 0
 
         // 1. PAT (PID 0x0000 -> Program 1 at PMT PID 0x1000)
         let patSection = Data([
-            0x00, // pointer_field
+            0x00,
             0x00, 0xB0, 0x0D, 0x00, 0x01, 0xC1, 0x00, 0x00,
             0x00, 0x01, 0xF0, 0x00,
-            0x2A, 0xB1, 0x04, 0xB2 // CRC placeholder
+            0x2A, 0xB1, 0x04, 0xB2
         ])
-        stream.append(packTSPacket(pid: 0x0000, cc: 0, payload: patSection))
+        appendMultiPacketTS(pid: 0x0000, payload: patSection, cc: &patCC, into: &stream)
 
         // 2. PMT (PID 0x1000 -> H.264 0x1B on 0x0100, AAC 0x0F on 0x0101)
         let pmtSection = Data([
-            0x00, // pointer_field
+            0x00,
             0x02, 0xB0, 0x17, 0x00, 0x01, 0xC1, 0x00, 0x00,
             0xE1, 0x00, 0xF0, 0x00,
             0x1B, 0xE1, 0x00, 0xF0, 0x00,
             0x0F, 0xE1, 0x01, 0xF0, 0x00,
             0x00, 0x00, 0x00, 0x00
         ])
-        stream.append(packTSPacket(pid: 0x1000, cc: 0, payload: pmtSection))
+        appendMultiPacketTS(pid: 0x1000, payload: pmtSection, cc: &pmtCC, into: &stream)
 
-        // 3. Minimal valid 16x16 H.264 Baseline SPS + PPS + 2 IDR frames (PTS 90000 & 93000)
-        let sps = Data([0x67, 0x42, 0xC0, 0x0A, 0xD9, 0x01, 0x00, 0x47, 0xFE, 0x88])
-        let pps = Data([0x68, 0xCE, 0x38, 0x80])
-        let idrSlice = Data([0x65, 0x88, 0x84, 0x21, 0xA0])
-
-        for frameIdx in 0..<2 {
+        // 3. Real VideoToolbox H.264 Annex-B PES frames
+        for (frameIdx, slice) in encoded.idrSlices.enumerated() {
             let pts: Int64 = 90_000 + Int64(frameIdx * 3000)
-            var es = Data()
+            var es = Data([0x00, 0x00, 0x00, 0x01, 0x09, 0xF0]) // AUD
             if frameIdx == 0 {
                 es.append(contentsOf: [0x00, 0x00, 0x00, 0x01])
-                es.append(sps)
+                es.append(encoded.sps)
                 es.append(contentsOf: [0x00, 0x00, 0x00, 0x01])
-                es.append(pps)
+                es.append(encoded.pps)
             }
             es.append(contentsOf: [0x00, 0x00, 0x00, 0x01])
-            es.append(idrSlice)
+            es.append(slice)
 
             var pes = Data([0x00, 0x00, 0x01, 0xE0, 0x00, 0x00, 0x80, 0x80, 0x05])
             pes.append(contentsOf: encodePTS(pts))
             pes.append(es)
-            stream.append(packTSPacket(pid: 0x0100, cc: frameIdx, payload: pes))
+            appendMultiPacketTS(pid: 0x0100, payload: pes, cc: &vidCC, into: &stream)
         }
 
-        // 4. Minimal valid 44.1kHz Stereo AAC-LC ADTS packet (7-byte header + 6-byte silent AAC frame = 13 bytes)
+        // 4. Valid 44.1kHz Stereo AAC-LC ADTS packet
         let rawSilentAAC: [UInt8] = [0x21, 0x10, 0x04, 0x60, 0x8C, 0x1C]
         var adtsFrame = Data([0xFF, 0xF1, 0x50, 0x80, 0x01, 0xBF, 0xFC])
         adtsFrame.append(contentsOf: rawSilentAAC)
@@ -353,7 +465,7 @@ final class TwiClipCoreTests: XCTestCase {
         var audioPES = Data([0x00, 0x00, 0x01, 0xC0, 0x00, UInt8(8 + adtsFrame.count), 0x80, 0x80, 0x05])
         audioPES.append(contentsOf: encodePTS(90_000))
         audioPES.append(adtsFrame)
-        stream.append(packTSPacket(pid: 0x0101, cc: 0, payload: audioPES))
+        appendMultiPacketTS(pid: 0x0101, payload: audioPES, cc: &audCC, into: &stream)
 
         return stream
     }

@@ -1,3 +1,4 @@
+import AudioToolbox
 import AVFoundation
 import CoreMedia
 import Foundation
@@ -368,7 +369,18 @@ enum MPEGTSMP4Remuxer {
         sampleRate: Int,
         channels: Int
     ) -> CMAudioFormatDescription? {
-        var asbd = AudioStreamBasicDescription(
+        var inASBD = AudioStreamBasicDescription(
+            mSampleRate: Float64(sampleRate),
+            mFormatID: kAudioFormatLinearPCM,
+            mFormatFlags: kLinearPCMFormatFlagIsSignedInteger | kLinearPCMFormatFlagIsPacked,
+            mBytesPerPacket: UInt32(2 * channels),
+            mFramesPerPacket: 1,
+            mBytesPerFrame: UInt32(2 * channels),
+            mChannelsPerFrame: UInt32(channels),
+            mBitsPerChannel: 16,
+            mReserved: 0
+        )
+        var outASBD = AudioStreamBasicDescription(
             mSampleRate: Float64(sampleRate),
             mFormatID: kAudioFormatMPEG4AAC,
             mFormatFlags: UInt32(MPEG4ObjectID.AAC_LC.rawValue),
@@ -380,31 +392,34 @@ enum MPEGTSMP4Remuxer {
             mReserved: 0
         )
 
-        // 2-byte AudioSpecificConfig inside ISO-14496-1 ES_Descriptor (25-byte payload)
-        let ascObj: Int = (objectType & 0x1F) << 11
-        let ascFreq: Int = (sampleRateIndex & 0x0F) << 7
-        let ascChan: Int = (channels & 0x0F) << 3
-        let asc16 = UInt16(ascObj | ascFreq | ascChan)
-        let asc0 = UInt8((asc16 >> 8) & 0xFF)
-        let asc1 = UInt8(asc16 & 0xFF)
+        var converter: AudioConverterRef?
+        guard AudioConverterNew(&inASBD, &outASBD, &converter) == noErr,
+              let validConverter = converter else {
+            return nil
+        }
+        defer { AudioConverterDispose(validConverter) }
 
-        let esdsCookie: [UInt8] = [
-            0x03, 0x19, 0x00, 0x00, 0x00,
-            0x04, 0x11, 0x40, 0x15, 0x00, 0x00, 0x00,
-            0x00, 0x01, 0xF4, 0x00,
-            0x00, 0x01, 0xF4, 0x00,
-            0x05, 0x02, asc0, asc1,
-            0x06, 0x01, 0x02
-        ]
+        var actualSize = UInt32(MemoryLayout<AudioStreamBasicDescription>.size)
+        AudioConverterGetProperty(validConverter, kAudioConverterCurrentOutputStreamDescription, &actualSize, &outASBD)
+
+        var cookieSize: UInt32 = 0
+        guard AudioConverterGetPropertyInfo(validConverter, kAudioConverterCompressionMagicCookie, &cookieSize, nil) == noErr,
+              cookieSize > 0 else {
+            return nil
+        }
+        var cookie = [UInt8](repeating: 0, count: Int(cookieSize))
+        guard AudioConverterGetProperty(validConverter, kAudioConverterCompressionMagicCookie, &cookieSize, &cookie) == noErr else {
+            return nil
+        }
 
         var desc: CMAudioFormatDescription?
-        let status = esdsCookie.withUnsafeBytes { cookieRaw -> OSStatus in
+        let status = cookie.withUnsafeBytes { cookieRaw -> OSStatus in
             CMAudioFormatDescriptionCreate(
                 allocator: kCFAllocatorDefault,
-                asbd: &asbd,
+                asbd: &outASBD,
                 layoutSize: 0,
                 layout: nil,
-                magicCookieSize: esdsCookie.count,
+                magicCookieSize: Int(cookieSize),
                 magicCookie: cookieRaw.baseAddress,
                 extensions: nil,
                 formatDescriptionOut: &desc
@@ -556,10 +571,8 @@ enum MPEGTSMP4Remuxer {
                 case 1:
                     hasSlice = true
                     Self.appendLengthPrefixedNALU(nalu, to: &avcc)
-                case 6:
-                    Self.appendLengthPrefixedNALU(nalu, to: &avcc)
                 default:
-                    break // Skip AUD (9) and filler
+                    break // Skip AUD (9), SEI (6), and filler NALUs
                 }
             }
 
