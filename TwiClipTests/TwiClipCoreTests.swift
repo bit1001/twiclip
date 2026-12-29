@@ -286,12 +286,17 @@ final class TwiClipCoreTests: XCTestCase {
         }
 
         func encodePTS(_ pts: Int64, markerTop: UInt8 = 0x20) -> [UInt8] {
-            [
-                markerTop | UInt8(((pts >> 30) & 0x07) << 1) | 0x01,
-                UInt8((pts >> 22) & 0xFF),
-                UInt8(((pts >> 15) & 0x7F) << 1) | 0x01,
-                UInt8((pts >> 7) & 0xFF),
-                UInt8((pts & 0x7F) << 1) | 0x01
+            let hi = UInt8(((pts >> 30) & 0x07) << 1)
+            let mid1 = UInt8((pts >> 22) & 0xFF)
+            let mid2 = UInt8(((pts >> 15) & 0x7F) << 1)
+            let lo1 = UInt8((pts >> 7) & 0xFF)
+            let lo2 = UInt8((pts & 0x7F) << 1)
+            return [
+                markerTop | hi | 0x01,
+                mid1,
+                mid2 | 0x01,
+                lo1,
+                lo2 | 0x01
             ]
         }
 

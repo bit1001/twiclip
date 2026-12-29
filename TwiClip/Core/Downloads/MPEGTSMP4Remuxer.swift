@@ -381,7 +381,10 @@ enum MPEGTSMP4Remuxer {
         )
 
         // 2-byte AudioSpecificConfig inside ISO-14496-1 ES_Descriptor (25-byte payload)
-        let asc16 = UInt16(((objectType & 0x1F) << 11) | ((sampleRateIndex & 0x0F) << 7) | ((channels & 0x0F) << 3))
+        let ascObj: Int = (objectType & 0x1F) << 11
+        let ascFreq: Int = (sampleRateIndex & 0x0F) << 7
+        let ascChan: Int = (channels & 0x0F) << 3
+        let asc16 = UInt16(ascObj | ascFreq | ascChan)
         let asc0 = UInt8((asc16 >> 8) & 0xFF)
         let asc1 = UInt8(asc16 & 0xFF)
 
@@ -586,11 +589,14 @@ enum MPEGTSMP4Remuxer {
 
                 let profile = Int((pes[pos + 2] >> 6) & 0x03)
                 let freqIdx = Int((pes[pos + 2] >> 2) & 0x0F)
-                let chanCfg = Int(((pes[pos + 2] & 0x01) << 2) | ((pes[pos + 3] >> 6) & 0x03))
+                let cTop: Int = Int(pes[pos + 2] & 0x01) << 2
+                let cBot: Int = Int(pes[pos + 3] >> 6) & 0x03
+                let chanCfg: Int = cTop | cBot
 
-                let frameLen = (Int(pes[pos + 3] & 0x03) << 11)
-                    | (Int(pes[pos + 4]) << 3)
-                    | (Int(pes[pos + 5] >> 5) & 0x07)
+                let fHigh: Int = Int(pes[pos + 3] & 0x03) << 11
+                let fMid: Int = Int(pes[pos + 4]) << 3
+                let fLow: Int = Int(pes[pos + 5] >> 5) & 0x07
+                let frameLen: Int = fHigh | fMid | fLow
 
                 guard frameLen > headerSize, pos + frameLen <= pes.count else {
                     break
@@ -620,11 +626,12 @@ enum MPEGTSMP4Remuxer {
             let b2 = Int64(data[idx + 2])
             let b3 = Int64(data[idx + 3])
             let b4 = Int64(data[idx + 4])
-            return (((b0 >> 1) & 0x07) << 30)
-                | (b1 << 22)
-                | (((b2 >> 1) & 0x7F) << 15)
-                | (b3 << 7)
-                | ((b4 >> 1) & 0x7F)
+            let p0: Int64 = ((b0 >> 1) & 0x07) << 30
+            let p1: Int64 = b1 << 22
+            let p2: Int64 = ((b2 >> 1) & 0x7F) << 15
+            let p3: Int64 = b3 << 7
+            let p4: Int64 = (b4 >> 1) & 0x7F
+            return p0 | p1 | p2 | p3 | p4
         }
 
         private static func appendLengthPrefixedNALU(_ nalu: Data, to out: inout Data) {
