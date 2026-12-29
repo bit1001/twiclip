@@ -20,6 +20,7 @@ struct ClipGridCardView: View {
         case .twiclip: return Color.blue.opacity(0.78)
         case .pektino: return Color.purple.opacity(0.78)
         case .xvideos: return Color.red.opacity(0.78)
+        case .pinse: return Color.orange.opacity(0.82)
         }
     }
 
@@ -117,7 +118,7 @@ struct ClipGridCardView: View {
                                         Image(systemName: isFavorited ? "heart.fill" : "heart")
                                             .foregroundStyle(isFavorited ? Color.pink : Color.white)
                                             .font(.system(size: 13, weight: .semibold))
-                                        if item.likes > 0 || item.source != .xvideos {
+                                        if item.likes > 0 || (item.source != .xvideos && item.source != .pinse) {
                                             Text(item.formattedLikes)
                                                 .font(.caption2.weight(.semibold))
                                                 .monospacedDigit()
@@ -162,11 +163,11 @@ struct ClipGridCardView: View {
             Button {
                 openURL(item.tweetRedirectURL)
             } label: {
-                Label(item.source == .xvideos ? "在浏览器打开原网页" : "在 X 查看原推文", systemImage: "arrow.up.right.square")
+                Label((item.source == .xvideos || item.source == .pinse) ? "在浏览器打开原网页" : "在 X 查看原推文", systemImage: "arrow.up.right.square")
             }
 
             Button {
-                let copyStr = item.source == .xvideos ? item.tweetRedirectURL.absoluteString : item.streamURL.absoluteString
+                let copyStr = (item.source == .xvideos || item.source == .pinse) ? item.tweetRedirectURL.absoluteString : item.streamURL.absoluteString
                 UIPasteboard.general.string = copyStr
             } label: {
                 Label("复制视频链接", systemImage: "doc.on.doc")

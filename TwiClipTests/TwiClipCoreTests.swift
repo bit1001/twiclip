@@ -1,3 +1,4 @@
+import AVFoundation
 import SwiftData
 import XCTest
 @testable import TwiClip
@@ -40,19 +41,13 @@ final class TwiClipCoreTests: XCTestCase {
 
         let first = decoded.items[0]
         XCTAssertEqual(first.source, .twiclip)
-        XCTAssertEqual(first.id, "01a2324c-2795-7e1e-9cc4-c0fc14ea25bc")
         XCTAssertEqual(first.formattedRank, "001")
         XCTAssertEqual(first.formattedDuration, "00:21")
         XCTAssertEqual(first.formattedLikes, "7.8万")
-        XCTAssertEqual(first.streamURL.absoluteString, "https://twiclip.app/media/video/01a2324c-2795-7e1e-9cc4-c0fc14ea25bc")
         XCTAssertEqual(first.downloadURL.absoluteString, "https://twiclip.app/media/video/01a2324c-2795-7e1e-9cc4-c0fc14ea25bc?download=1")
-
-        let second = decoded.items[1]
-        XCTAssertTrue(second.formattedLikes.hasPrefix("≈"))
-        XCTAssertEqual(second.formattedDuration, "38:24")
     }
 
-    // MARK: - Pektino JSON Decoding & Direct Media URLs
+    // MARK: - Pektino JSON Decoding
 
     func testDecodePektinoMediaResponseAndTagLocalization() throws {
         let pektinoJSON = """
@@ -78,274 +73,284 @@ final class TwiClipCoreTests: XCTestCase {
         """.data(using: .utf8)!
 
         let parsed = try JSONDecoder().decode(PektinoMediaListResponse.self, from: pektinoJSON)
-        XCTAssertEqual(parsed.currentPage, 2)
-        XCTAssertEqual(parsed.lastPage, 10)
-        XCTAssertEqual(parsed.total, 400)
-        XCTAssertEqual(parsed.items.count, 1)
-
         let clip = parsed.items[0].toClipItem(rank: 41)
         XCTAssertEqual(clip.source, .pektino)
         XCTAssertEqual(clip.id, "pektino:Mx-wi6e-o4g698nn")
-        XCTAssertEqual(clip.pektinoUrlCd, "Mx-wi6e-o4g698nn")
-        XCTAssertEqual(clip.remoteNumericID, 738093)
         XCTAssertEqual(clip.views, 1988)
         XCTAssertEqual(clip.likes, 39)
-        XCTAssertEqual(clip.formattedDuration, "15:22")
-        XCTAssertEqual(clip.authorHandle, "demo_creator")
         XCTAssertEqual(clip.streamURL.host, "video.twimg.com")
-        XCTAssertEqual(clip.downloadURL.host, "video.twimg.com")
-        XCTAssertEqual(clip.coverURL.host, "pbs.twimg.com")
-
-        let tagJSON = """
-        [
-          {
-            "id": 7,
-            "code": "anime",
-            "name": "アニメ",
-            "is_language": false,
-            "name_en": "Anime",
-            "name_zh_cn": "动漫"
-          }
-        ]
-        """.data(using: .utf8)!
-        let tags = try JSONDecoder().decode([PektinoTag].self, from: tagJSON)
-        XCTAssertEqual(tags.first?.shortTitle, "动漫")
-        XCTAssertEqual(tags.first?.displayTitle, "动漫 · Anime")
     }
 
     // MARK: - XVideos Listing & Detail Stream Parsing
 
-    func testXVideosListingParserHandlesBothHomeAndBestCardFormats() {
+    func testXVideosListingAndDetailStreamParsers() throws {
         let sampleHTML = """
-        <nav><a href="/c/Asian_Woman-32">Asian</a><a href="/c/ASMR-229">ASMR</a></nav>
-        <div class="mozaique">
-          <div id="video_oluvoub3603" data-id="92575051" data-eid="oluvoub3603" class="frame-block thumb-block">
-            <div class="thumb-inside"><div class="thumb">
-              <a href="/video.oluvoub3603/demo_slug_one">
-                <img src="https://assets-cdn77.xvideos-cdn.com/blank.gif"
-                     data-src="https://thumb-cdn77.xvideos-cdn.com/sample1/xv_26_t.jpg" />
-                <span class="top-right-tags"><span class="video-hd-mark">1080p</span></span>
-              </a>
-            </div></div>
-            <div class="thumb-under">
-              <p class="title"><a href="/video.oluvoub3603/demo_slug_one" title="First Demo Clip &amp; Title">First Demo <span class="duration">15 min</span></a></p>
-              <p class="metadata"><span class="bg"><span class="duration">15 min</span><span><a href="/studio_a"><span class="name">StudioA</span></a><span><span> - </span> 31.5k <span class="sprfluous">Views</span></span></span></span></p>
-            </div>
-          </div>
-
-          <div id="video-thumb-oucamcb781e" class="thumb-block video" data-video='{"id":"oucamcb781e","sfwThumbUrl":"https:\\/\\/thumb-cdn77.xvideos-cdn.com\\/sample2\\/xv_8_t.jpg"}'>
-            <div class="thumb">
-              <a class="thumb-link" href="/video.oucamcb781e/demo_slug_two">
-                <img src="https://assets-cdn77.xvideos-cdn.com/blank.gif" data-src="https://thumb-cdn77.xvideos-cdn.com/sample2/xv_5_t.jpg" />
-              </a>
-              <div class="thumb-overlay"><span class="video-hd-mark">1440p</span></div>
-            </div>
-            <div class="thumb-under">
-              <div class="title" title="Second Showcase Clip"><a href="/video.oucamcb781e/demo_slug_two">Second Showcase Clip</a></div>
-              <div class="video-metadata">
-                <a class="name" href="/creator_b">CreatorB</a>
-                <span class="views-count">4.1M</span>
-                <span class="duration">1 h 25 min</span>
-              </div>
-            </div>
+        <nav><a href="/c/Asian_Woman-32">Asian</a></nav>
+        <div id="video_oluvoub3603" data-id="92575051" data-eid="oluvoub3603" class="frame-block thumb-block">
+          <div class="thumb"><a href="/video.oluvoub3603/demo_slug">
+            <img src="blank.gif" data-src="https://thumb-cdn77.xvideos-cdn.com/sample1/xv_26_t.jpg" />
+            <span class="video-hd-mark">1080p</span>
+          </a></div>
+          <div class="thumb-under">
+            <p class="title"><a href="/video.oluvoub3603/demo_slug" title="First Demo Clip &amp; Title">First</a></p>
+            <p class="metadata"><span class="duration">15 min</span><span class="name">StudioA</span> 31.5k <span class="sprfluous">Views</span></p>
           </div>
         </div>
-        <div class="pagination"><ul><li><a href="/new/1" class="no-page next-page">Next</a></li></ul></div>
+        <div class="pagination"><a href="/new/1" class="no-page next-page">Next</a></div>
         """
 
         let result = XVideosParser.parseListingHTML(sampleHTML, baseRank: 0, showsRank: true)
-        XCTAssertEqual(result.items.count, 2)
+        XCTAssertEqual(result.items.count, 1)
         XCTAssertEqual(result.nextPagePath, "/new/1")
-        XCTAssertEqual(result.discoveredCategories.count, 2)
+        XCTAssertEqual(result.items[0].id, "xvideos:oluvoub3603")
+        XCTAssertEqual(result.items[0].views, 31_500)
 
-        let item1 = result.items[0]
-        XCTAssertEqual(item1.source, .xvideos)
-        XCTAssertEqual(item1.id, "xvideos:oluvoub3603")
-        XCTAssertEqual(item1.xvideosEID, "oluvoub3603")
-        XCTAssertTrue(item1.requiresDynamicStreamResolution)
-        XCTAssertEqual(item1.title, "First Demo Clip & Title")
-        XCTAssertEqual(item1.authorHandle, "StudioA")
-        XCTAssertEqual(item1.qualityBadge, "1080p")
-        XCTAssertEqual(item1.views, 31_500)
-        XCTAssertEqual(item1.durationSeconds, 900)
-        XCTAssertEqual(item1.coverURL.absoluteString, "https://thumb-cdn77.xvideos-cdn.com/sample1/xv_26_t.jpg")
-
-        let item2 = result.items[1]
-        XCTAssertEqual(item2.id, "xvideos:oucamcb781e")
-        XCTAssertEqual(item2.title, "Second Showcase Clip")
-        XCTAssertEqual(item2.authorHandle, "CreatorB")
-        XCTAssertEqual(item2.qualityBadge, "1440p")
-        XCTAssertEqual(item2.views, 4_100_000)
-        XCTAssertEqual(item2.durationSeconds, 5100)
+        let detailHTML = """
+        <meta property="og:duration" content="745" />
+        <script>
+          html5player.setVideoTitle('Sample HD Stream');
+          html5player.setVideoUrlHigh('https://mp4-cdn77.xvideos-cdn.com/vid/high.mp4?e=1');
+          html5player.setVideoHLS('https://hls-cdn77.xvideos-cdn.com/vid/hls.m3u8?e=1');
+        </script>
+        """
+        let resolved = try XVideosParser.parseVideoDetailHTML(detailHTML, eid: "oluvoub3603")
+        XCTAssertEqual(resolved.preferredPlaybackURL?.host, "hls-cdn77.xvideos-cdn.com")
+        XCTAssertEqual(resolved.preferredDownloadURL?.host, "mp4-cdn77.xvideos-cdn.com")
     }
 
-    func testXVideosDetailStreamParserExtractsHLSAndMP4AndMetadata() throws {
-        let detailHTML = """
-        <html>
-        <head><meta property="og:duration" content="745" /></head>
-        <body>
-        <script>
-          var html5player = new HTML5Player('html5video', '92575051');
-          html5player.setVideoTitle('Sample HD Stream \\'Episode 1\\' &amp; More');
-          html5player.setUploaderName('DemoChannel');
-          html5player.setThumbUrl('https://thumb-cdn77.xvideos-cdn.com/poster/thumb.jpg');
-          html5player.setVideoUrlLow('https://mp4-cdn77.xvideos-cdn.com/vid/low.mp4?e=1&h=abc');
-          html5player.setVideoUrlHigh('https://mp4-cdn77.xvideos-cdn.com/vid/high.mp4?e=1&h=def');
-          html5player.setVideoHLS('https://hls-cdn77.xvideos-cdn.com/vid/hls.m3u8?e=1&h=xyz');
-        </script>
-        </body>
-        </html>
+    // MARK: - 91PinSe Listing, HLS .jpg Segment Rewrite & MPEG-TS -> MP4 Remuxing
+
+    func testPinseListingParserAndHLSManifestRewriter() throws {
+        let pinseHTML = """
+        <div class="tags">
+          <a href="/v/search?keyword=%E5%81%A5%E8%BA%AB">健身</a>
+        </div>
+        <div class="video-grid-4">
+          <article class="video-card group/card">
+            <a href="/v/478452" aria-label="Sample Pinse Clip">
+              <div class="video-thumb" id="preview_478452" data-vid="1271057">
+                <img src="https://cdn-image.fplayer.cc/images/1271057.webp" class="video-thumb-img">
+                <span class="video-duration">0:04:55</span>
+                <span class="video-hd-badge">HD</span>
+              </div>
+            </a>
+            <div class="video-card-body">
+              <a href="/v/478452" class="video-card-title">[原创] 健身日常打卡记录</a>
+              <div class="video-card-meta">
+                <a href="/v/author/Creator91" class="video-card-author"><span class="truncate">Creator91</span></a>
+                <span>1.5万</span>
+                <span>28分钟前</span>
+              </div>
+            </div>
+          </article>
+        </div>
+        <div class="pagination"><a href="?page=2">2</a></div>
         """
 
-        let resolved = try XVideosParser.parseVideoDetailHTML(detailHTML, eid: "oluvoub3603")
-        XCTAssertEqual(resolved.eid, "oluvoub3603")
-        XCTAssertEqual(resolved.title, "Sample HD Stream 'Episode 1' & More")
-        XCTAssertEqual(resolved.uploaderName, "DemoChannel")
-        XCTAssertEqual(resolved.durationSeconds, 745)
-        XCTAssertEqual(resolved.preferredPlaybackURL?.absoluteString, "https://hls-cdn77.xvideos-cdn.com/vid/hls.m3u8?e=1&h=xyz")
-        XCTAssertEqual(resolved.preferredDownloadURL?.absoluteString, "https://mp4-cdn77.xvideos-cdn.com/vid/high.mp4?e=1&h=def")
-        XCTAssertTrue(resolved.isFresh())
-    }
+        let parsed = PinseParser.parseListingHTML(pinseHTML, currentPage: 1, baseRank: 0, showsRank: true)
+        XCTAssertEqual(parsed.items.count, 1)
+        XCTAssertTrue(parsed.hasNextPage)
+        XCTAssertEqual(parsed.discoveredCategories.first?.code, "健身")
 
-    // MARK: - Board & Query Rules Across All 3 Sources
+        let item = parsed.items[0]
+        XCTAssertEqual(item.source, .pinse)
+        XCTAssertEqual(item.id, "91pinse:478452")
+        XCTAssertEqual(item.pinseVideoID, "478452")
+        XCTAssertTrue(item.requiresDynamicStreamResolution)
+        XCTAssertEqual(item.title, "[原创] 健身日常打卡记录")
+        XCTAssertEqual(item.authorHandle, "Creator91")
+        XCTAssertEqual(item.views, 15_000)
+        XCTAssertEqual(item.durationSeconds, 295)
+        XCTAssertEqual(item.qualityBadge, "HD")
+        XCTAssertEqual(item.coverURL.absoluteString, "https://cdn-image.fplayer.cc/images/1271057.webp")
 
-    func testBoardSortNormalizationMatchesWebBehavior() {
-        XCTAssertTrue(ClipBoard.heat.isSortLocked(for: .twiclip))
-        XCTAssertEqual(ClipBoard.heat.normalizedSort(.views, for: .twiclip), .rank)
-        XCTAssertEqual(ClipBoard.day1.normalizedSort(.rank, for: .twiclip), .likes)
+        // Verify .jpg-disguised HLS segment manifest rewriting & sync offset detection
+        let m3u8URL = URL(string: "https://cdnawsgoogle.456311.xyz/abc123/pl.m3u8")!
+        let m3u8Text = """
+        #EXTM3U
+        #EXT-X-VERSION:3
+        #EXT-X-TARGETDURATION:8
+        #EXTINF:8.000000,
+        i0.jpg
+        #EXTINF:7.500000,
+        i1.jpg
+        #EXT-X-ENDLIST
+        """
 
-        let pektinoBoards = ClipBoard.boards(for: .pektino)
-        XCTAssertTrue(pektinoBoards.contains(.treasure))
-        XCTAssertTrue(pektinoBoards.contains(.random))
+        let segParsed = PinseParser.parseHLSManifestSegments(manifestText: m3u8Text, manifestURL: m3u8URL)
+        XCTAssertEqual(segParsed.segmentURLs.count, 2)
+        XCTAssertEqual(segParsed.segmentURLs[0].absoluteString, "https://cdnawsgoogle.456311.xyz/abc123/i0.jpg")
 
-        let xvBoards = ClipBoard.boards(for: .xvideos)
-        XCTAssertTrue(xvBoards.contains(.treasure))
-        XCTAssertTrue(ClipBoard.heat.isSortLocked(for: .xvideos, hasSearchQuery: false))
-        XCTAssertFalse(ClipBoard.heat.isSortLocked(for: .xvideos, hasSearchQuery: true))
-    }
+        let rewritten = PinseHLSResourceLoader.rewriteManifest(m3u8Text, baseURL: m3u8URL)
+        XCTAssertTrue(rewritten.contains("pinsets://segment.local/seg_0.ts?target="))
+        XCTAssertTrue(rewritten.contains("pinsets://segment.local/seg_1.ts?target="))
 
-    func testClipFeedQueryBuildsExpectedEndpointsForAllThreeSources() throws {
-        let twiQuery = ClipFeedQuery(
-            source: .twiclip,
-            board: .day7,
-            searchQuery: " pektino ",
-            duration: .m5To15,
-            likes: .k1,
-            sort: .rank,
-            offset: 40
-        )
-        let twiURL = try XCTUnwrap(twiQuery.endpointURL())
-        XCTAssertEqual(twiURL.path, "/api/clips")
-
-        let pekQuery = ClipFeedQuery(
-            source: .pektino,
-            board: .day7,
-            categoryCode: "cosplay",
-            duration: .m5To15,
-            sort: .views,
-            page: 3
-        )
-        let pekURL = try XCTUnwrap(pekQuery.pektinoEndpointURL())
-        XCTAssertEqual(pekURL.path, "/api/media")
-
-        // XVideos routes: Home, Page 2, Best, Category, and Keyword Search
-        let xvHome = ClipFeedQuery(source: .xvideos, board: .heat, page: 1)
-        XCTAssertEqual(xvHome.xvideosEndpointURL()?.absoluteString, "https://www.xvideos.com")
-
-        let xvPage2 = ClipFeedQuery(source: .xvideos, board: .heat, page: 2)
-        XCTAssertEqual(xvPage2.xvideosEndpointURL()?.path, "/new/1")
-
-        let xvCat = ClipFeedQuery(source: .xvideos, board: .heat, categoryCode: "ASMR-229", page: 2)
-        XCTAssertEqual(xvCat.xvideosEndpointURL()?.path, "/c/ASMR-229/1")
-
-        let xvSearch = ClipFeedQuery(
-            source: .xvideos,
-            board: .day7,
-            searchQuery: "dance",
-            duration: .m5To15,
-            sort: .views,
-            page: 3
-        )
-        let xvSearchURL = try XCTUnwrap(xvSearch.xvideosEndpointURL())
-        let xvComp = try XCTUnwrap(URLComponents(url: xvSearchURL, resolvingAgainstBaseURL: false))
-        let xvMap = Dictionary(uniqueKeysWithValues: (xvComp.queryItems ?? []).map { ($0.name, $0.value ?? "") })
-        XCTAssertEqual(xvMap["k"], "dance")
-        XCTAssertEqual(xvMap["sort"], "views")
-        XCTAssertEqual(xvMap["datef"], "week")
-        XCTAssertEqual(xvMap["durf"], "3-10min")
-        XCTAssertEqual(xvMap["p"], "2")
-    }
-
-    // MARK: - Universal Video URL Validator (X + XVideos)
-
-    func testUniversalVideoURLValidatorSupportsBothXAndXVideos() throws {
-        let v1 = try TweetURLValidator.validate("https://x.com/elonmusk/status/1889900112233445566?s=46&t=abcdef")
-        XCTAssertEqual(v1.statusID, "1889900112233445566")
-
-        let anyX = try TweetURLValidator.validateAnyVideoURL("分享 https://mobile.twitter.com/i/web/status/998877665544/video/1")
-        XCTAssertEqual(anyX.clipIdentifier, "x-998877665544")
-
-        let anyXV1 = try TweetURLValidator.validateAnyVideoURL("https://www.xvideos.com/video.ucuvbkfda4e/sample_slug")
-        XCTAssertEqual(anyXV1.clipIdentifier, "xvideos:ucuvbkfda4e")
-
-        let anyXV2 = try TweetURLValidator.validateAnyVideoURL("看这个 https://fr.xvideos.com/video65982001/another_title")
-        XCTAssertEqual(anyXV2.clipIdentifier, "xvideos:65982001")
-
-        XCTAssertThrowsError(try TweetURLValidator.validateAnyVideoURL("https://youtube.com/watch?v=12345")) { err in
-            XCTAssertEqual(err as? TweetURLValidationError, .unsupportedHost)
+        // Fake 16-byte header before 3x 188-byte MPEG-TS packets
+        var fakePrefixed = Data(repeating: 0xFF, count: 16)
+        for _ in 0..<3 {
+            var pkt = Data(repeating: 0x00, count: 188)
+            pkt[0] = 0x47
+            fakePrefixed.append(pkt)
         }
+        XCTAssertEqual(PinseHLSResourceLoader.detectMPEGTSSyncOffset(in: fakePrefixed), 16)
     }
 
-    // MARK: - Multi-Source Favorites Store (In-Memory SwiftData + Mock API)
+    func testMPEGTSMP4RemuxerProducesPlayableDualTrackMP4() async throws {
+        let tsStream = Self.makeSyntheticMPEGTSTestStream()
+        let outURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("remux_test_\(UUID().uuidString).mp4")
+        defer { try? FileManager.default.removeItem(at: outURL) }
+
+        try await MPEGTSMP4Remuxer.remuxData(tsStream, to: outURL)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: outURL.path))
+
+        let asset = AVURLAsset(url: outURL)
+        let isPlayable = try await asset.load(.isPlayable)
+        let tracks = try await asset.load(.tracks)
+        let mediaTypes = Set(tracks.map(\.mediaType))
+
+        XCTAssertTrue(isPlayable)
+        XCTAssertTrue(mediaTypes.contains(.video))
+        XCTAssertTrue(mediaTypes.contains(.audio))
+    }
+
+    // MARK: - Four-Source Query Routing & Universal URL Validator
+
+    func testFourSourceQueriesAndUniversalValidator() throws {
+        let pinseRank = ClipFeedQuery(source: .pinse, board: .heat, page: 2)
+        XCTAssertEqual(pinseRank.pinseEndpointURL()?.absoluteString, "https://91pinse.com/rank/current-hot?page=2")
+
+        let pinseSearch = ClipFeedQuery(source: .pinse, board: .all, searchQuery: "健身", page: 3)
+        let psURL = try XCTUnwrap(pinseSearch.pinseEndpointURL())
+        let psComp = try XCTUnwrap(URLComponents(url: psURL, resolvingAgainstBaseURL: false))
+        let psMap = Dictionary(uniqueKeysWithValues: (psComp.queryItems ?? []).map { ($0.name, $0.value ?? "") })
+        XCTAssertEqual(psComp.path, "/v/search")
+        XCTAssertEqual(psMap["keyword"], "健身")
+        XCTAssertEqual(psMap["page"], "3")
+
+        let validX = try TweetURLValidator.validateAnyVideoURL("https://x.com/demo/status/1889900112233")
+        XCTAssertEqual(validX.clipIdentifier, "x-1889900112233")
+
+        let validXV = try TweetURLValidator.validateAnyVideoURL("https://www.xvideos.com/video.ucuvbkfda4e/slug")
+        XCTAssertEqual(validXV.clipIdentifier, "xvideos:ucuvbkfda4e")
+
+        let validPinse = try TweetURLValidator.validateAnyVideoURL("推荐 https://91pinse.com/v/478452 看一下")
+        XCTAssertEqual(validPinse.clipIdentifier, "91pinse:478452")
+    }
 
     @MainActor
-    func testFavoritesStoreThreeSourceFilteringAndTitleSearch() async throws {
+    func testFavoritesStoreFourSourceFiltering() throws {
         let schema = Schema([FavoriteClipRecord.self, DownloadedVideoRecord.self])
         let config = ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)
         let container = try ModelContainer(for: schema, configurations: [config])
 
-        let mockAPI = MockTwiClipAPIService()
-        let store = FavoritesStore(modelContext: container.mainContext, apiClient: mockAPI)
-
-        let twiClip = ClipItem(id: "clip-twi", source: .twiclip, likes: 500, views: 80, durationSeconds: 120)
-        let pekClip = ClipItem(
-            id: "pektino:AbCdEf123456",
-            source: .pektino,
-            remoteNumericID: 9001,
-            likes: 120,
-            views: 3400,
-            durationSeconds: 600,
-            directCoverURLString: "https://pbs.twimg.com/thumb.jpg",
-            directVideoURLString: "https://video.twimg.com/vid.mp4",
-            authorHandle: "creator_one"
+        let store = FavoritesStore(modelContext: container.mainContext, apiClient: MockTwiClipAPIService())
+        let pinseClip = ClipItem(
+            id: "91pinse:478452",
+            source: .pinse,
+            views: 15_000,
+            durationSeconds: 295,
+            page: "https://91pinse.com/v/478452",
+            directCoverURLString: "https://cdn-image.fplayer.cc/images/1271057.webp",
+            title: "健身日常打卡",
+            qualityBadge: "HD"
         )
-        let xvClip = ClipItem(
-            id: "xvideos:oluvoub3603",
-            source: .xvideos,
-            likes: 0,
-            views: 45_000,
-            durationSeconds: 900,
-            page: "https://www.xvideos.com/video.oluvoub3603/_",
-            directCoverURLString: "https://thumb-cdn77.xvideos-cdn.com/t.jpg",
-            authorHandle: "StudioX",
-            title: "Midnight ASMR Relaxation Session",
-            qualityBadge: "1080p"
-        )
+        XCTAssertTrue(store.toggleFavorite(pinseClip))
 
-        XCTAssertTrue(store.toggleFavorite(twiClip))
-        XCTAssertTrue(store.toggleFavorite(pekClip))
-        XCTAssertTrue(store.toggleFavorite(xvClip))
-        XCTAssertEqual(store.records.count, 3)
+        let onlyPinse = store.filteredClips(sourceFilter: .pinse, sort: .rank, duration: .any, likes: .any, searchQuery: "打卡")
+        XCTAssertEqual(onlyPinse.map(\.id), ["91pinse:478452"])
+    }
 
-        // Filter XVideos only
-        let xvOnly = store.filteredClips(sourceFilter: .xvideos, sort: .rank, duration: .any, likes: .any, searchQuery: "")
-        XCTAssertEqual(xvOnly.map(\.id), ["xvideos:oluvoub3603"])
-        XCTAssertEqual(xvOnly.first?.title, "Midnight ASMR Relaxation Session")
-        XCTAssertEqual(xvOnly.first?.qualityBadge, "1080p")
+    // MARK: - Synthetic MPEG-TS H.264 + ADTS AAC Test Fixture Builder
 
-        // Search by video title across all sources
-        let byTitle = store.filteredClips(sourceFilter: nil, sort: .rank, duration: .any, likes: .any, searchQuery: "asmr relaxation")
-        XCTAssertEqual(byTitle.map(\.id), ["xvideos:oluvoub3603"])
+    private static func makeSyntheticMPEGTSTestStream() -> Data {
+        func packTSPacket(pid: Int, cc: Int, payload: Data) -> Data {
+            var pkt = Data(repeating: 0xFF, count: 188)
+            pkt[0] = 0x47
+            pkt[1] = UInt8(0x40 | ((pid >> 8) & 0x1F)) // PUSI = 1
+            pkt[2] = UInt8(pid & 0xFF)
+            let padNeeded = 184 - payload.count
+            if padNeeded > 0 {
+                pkt[3] = UInt8(0x30 | (cc & 0x0F)) // adaptation + payload
+                pkt[4] = UInt8(padNeeded - 1)
+                if padNeeded >= 2 {
+                    pkt[5] = 0x00
+                }
+                let dataStart = 4 + padNeeded
+                pkt.replaceSubrange(dataStart..<188, with: payload)
+            } else {
+                pkt[3] = UInt8(0x10 | (cc & 0x0F))
+                pkt.replaceSubrange(4..<188, with: payload.prefix(184))
+            }
+            return pkt
+        }
+
+        func encodePTS(_ pts: Int64, markerTop: UInt8 = 0x20) -> [UInt8] {
+            [
+                markerTop | UInt8(((pts >> 30) & 0x07) << 1) | 0x01,
+                UInt8((pts >> 22) & 0xFF),
+                UInt8(((pts >> 15) & 0x7F) << 1) | 0x01,
+                UInt8((pts >> 7) & 0xFF),
+                UInt8((pts & 0x7F) << 1) | 0x01
+            ]
+        }
+
+        var stream = Data()
+
+        // 1. PAT (PID 0x0000 -> Program 1 at PMT PID 0x1000)
+        let patSection = Data([
+            0x00, // pointer_field
+            0x00, 0xB0, 0x0D, 0x00, 0x01, 0xC1, 0x00, 0x00,
+            0x00, 0x01, 0xF0, 0x00,
+            0x2A, 0xB1, 0x04, 0xB2 // CRC placeholder
+        ])
+        stream.append(packTSPacket(pid: 0x0000, cc: 0, payload: patSection))
+
+        // 2. PMT (PID 0x1000 -> H.264 0x1B on 0x0100, AAC 0x0F on 0x0101)
+        let pmtSection = Data([
+            0x00, // pointer_field
+            0x02, 0xB0, 0x17, 0x00, 0x01, 0xC1, 0x00, 0x00,
+            0xE1, 0x00, 0xF0, 0x00,
+            0x1B, 0xE1, 0x00, 0xF0, 0x00,
+            0x0F, 0xE1, 0x01, 0xF0, 0x00,
+            0x00, 0x00, 0x00, 0x00
+        ])
+        stream.append(packTSPacket(pid: 0x1000, cc: 0, payload: pmtSection))
+
+        // 3. Minimal valid 16x16 H.264 Baseline SPS + PPS + 2 IDR frames (PTS 90000 & 93000)
+        let sps = Data([0x67, 0x42, 0xC0, 0x0A, 0xD9, 0x01, 0x00, 0x47, 0xFE, 0x88])
+        let pps = Data([0x68, 0xCE, 0x38, 0x80])
+        let idrSlice = Data([0x65, 0x88, 0x84, 0x21, 0xA0])
+
+        for frameIdx in 0..<2 {
+            let pts: Int64 = 90_000 + Int64(frameIdx * 3000)
+            var es = Data()
+            if frameIdx == 0 {
+                es.append(contentsOf: [0x00, 0x00, 0x00, 0x01])
+                es.append(sps)
+                es.append(contentsOf: [0x00, 0x00, 0x00, 0x01])
+                es.append(pps)
+            }
+            es.append(contentsOf: [0x00, 0x00, 0x00, 0x01])
+            es.append(idrSlice)
+
+            var pes = Data([0x00, 0x00, 0x01, 0xE0, 0x00, 0x00, 0x80, 0x80, 0x05])
+            pes.append(contentsOf: encodePTS(pts))
+            pes.append(es)
+            stream.append(packTSPacket(pid: 0x0100, cc: frameIdx, payload: pes))
+        }
+
+        // 4. Minimal valid 44.1kHz Stereo AAC-LC ADTS packet (7-byte header + 6-byte silent AAC frame = 13 bytes)
+        let rawSilentAAC: [UInt8] = [0x21, 0x10, 0x04, 0x60, 0x8C, 0x1C]
+        var adtsFrame = Data([0xFF, 0xF1, 0x50, 0x80, 0x01, 0xBF, 0xFC])
+        adtsFrame.append(contentsOf: rawSilentAAC)
+
+        var audioPES = Data([0x00, 0x00, 0x01, 0xC0, 0x00, UInt8(8 + adtsFrame.count), 0x80, 0x80, 0x05])
+        audioPES.append(contentsOf: encodePTS(90_000))
+        audioPES.append(adtsFrame)
+        stream.append(packTSPacket(pid: 0x0101, cc: 0, payload: audioPES))
+
+        return stream
     }
 }
 

@@ -61,17 +61,20 @@ final class TwiClipAPIClient: TwiClipAPIServiceProtocol, Sendable {
     private let baseURL: URL
     private let pektinoBaseURL: URL
     private let xvideosBaseURL: URL
+    private let pinseBaseURL: URL
     private let session: URLSession
 
     init(
         baseURL: URL = TwiClipConstants.baseURL,
         pektinoBaseURL: URL = TwiClipConstants.pektinoBaseURL,
         xvideosBaseURL: URL = TwiClipConstants.xvideosBaseURL,
+        pinseBaseURL: URL = TwiClipConstants.pinseBaseURL,
         session: URLSession? = nil
     ) {
         self.baseURL = baseURL
         self.pektinoBaseURL = pektinoBaseURL
         self.xvideosBaseURL = xvideosBaseURL
+        self.pinseBaseURL = pinseBaseURL
         if let session {
             self.session = session
         } else {
@@ -103,6 +106,9 @@ final class TwiClipAPIClient: TwiClipAPIServiceProtocol, Sendable {
 
         case .xvideos:
             return try await fetchXVideosClips(query: query)
+
+        case .pinse:
+            return try await fetchPinseClips(query: query)
         }
     }
 
@@ -224,6 +230,80 @@ final class TwiClipAPIClient: TwiClipAPIServiceProtocol, Sendable {
             items: parsed.items,
             hasNextPage: hasMore,
             nextPagePath: parsed.nextPagePath,
+            discoveredTags: parsed.discoveredCategories.isEmpty ? nil : parsed.discoveredCategories
+        )
+    }
+
+    // MARK: - 91PinSe
+
+    private func fetchPinseClips(query: ClipFeedQuery) async throws -> ClipListResponse {
+        let trimmedSearch = query.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        // Direct 91PinSe link or `91pinse:<vid>` pasted in search box
+        if !trimmedSearch.isEmpty,
+           let directTarget = PinseParser.extractVideoTarget(from: trimmedSearch, baseURL: pinseBaseURL) {
+            let item = ClipItem(
+                id: "91pinse:\(directTarget.videoID)",
+                source: .pinse,
+                remoteNumericID: Int(directTarget.videoID),
+                rank: 1,
+                page: directTarget.canonicalPageURL.absoluteString,
+                directTweetURLString: directTarget.canonicalPageURL.absoluteString,
+                title: "91PinSe 视频 #\(directTarget.videoID)"
+            )
+            return ClipListResponse(total: 1, items: [item], hasNextPage: false)
+        }
+
+        guard let url = query.pinseEndpointURL(baseURL: pinseBaseURL) else {
+            throw TwiClipAPIError.invalidEndpoint
+        }
+
+        var request = URLRequest(url: url)
+        request.httpMethod = "GET"
+        request.setValue("text/html,application/xhtml+xml,*/*;q=0.8", forHTTPHeaderField: "Accept")
+        request.setValue(nil, forHTTPHeaderField: "Referer")
+
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await XVideosStreamResolver.fetchWithSingleRetry(request: request, session: session)
+        } catch {
+            throw TwiClipAPIError.networkFailure(error.localizedDescription)
+        }
+
+        if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            if http.statusCode == 404 {
+                return ClipListResponse(total: 0, items: [], hasNextPage: false)
+            }
+            throw TwiClipAPIError.httpStatus(http.statusCode)
+        }
+
+        let html = String(decoding: data, as: UTF8.self)
+        let showsRank = query.board.showsRankBadge(for: .pinse) && trimmedSearch.isEmpty && query.categoryCode.isEmpty
+        let parsed = PinseParser.parseListingHTML(
+            html,
+            currentPage: query.page,
+            baseRank: max(0, query.offset),
+            showsRank: showsRank,
+            baseURL: pinseBaseURL
+        )
+
+        let filteredItems: [ClipItem]
+        if query.duration == .any {
+            filteredItems = parsed.items
+        } else {
+            filteredItems = parsed.items.filter { query.duration.matches(durationSeconds: $0.durationSeconds) }
+        }
+
+        let estimatedTotal = parsed.hasNextPage
+            ? max(query.offset + parsed.items.count + 100, 1000)
+            : (query.offset + filteredItems.count)
+
+        return ClipListResponse(
+            total: estimatedTotal,
+            items: filteredItems,
+            hasNextPage: parsed.hasNextPage,
+            nextPagePath: nil,
             discoveredTags: parsed.discoveredCategories.isEmpty ? nil : parsed.discoveredCategories
         )
     }

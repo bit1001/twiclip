@@ -21,14 +21,14 @@ struct TweetExtractorSheet: View {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("直链视频解析与下载")
                         .font(.title3.weight(.bold))
-                    Text("支持粘贴 X / Twitter 公开视频推文链接，或 XVideos (xvideos.com) 视频网页链接，自动提取高清 MP4 保存至离线媒体库。")
+                    Text("支持粘贴 X / Twitter 推文链接、XVideos 视频链接或 91PinSe (91pinse.com/v/...) 视频链接，自动提取或封装为高清标准 MP4 保存至离线媒体库。")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
 
                 VStack(alignment: .leading, spacing: 10) {
                     HStack(spacing: 8) {
-                        TextField("https://x.com/... 或 https://www.xvideos.com/video...", text: $inputText, axis: .vertical)
+                        TextField("https://x.com/... / xvideos.com/... / 91pinse.com/v/...", text: $inputText, axis: .vertical)
                             .lineLimit(1...3)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()

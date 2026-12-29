@@ -150,6 +150,7 @@ final class DownloadManager {
         case .twiclip: kind = .twiclip
         case .pektino: kind = .pektino
         case .xvideos: kind = .xvideos
+        case .pinse: kind = .pinse
         }
 
         let title: String
@@ -162,7 +163,7 @@ final class DownloadManager {
         }
 
         let initialRemoteURL: String
-        if item.source == .xvideos {
+        if item.source == .xvideos || item.source == .pinse {
             initialRemoteURL = item.page ?? item.tweetRedirectURL.absoluteString
         } else {
             initialRemoteURL = item.downloadURL.absoluteString
@@ -225,6 +226,16 @@ final class DownloadManager {
                 clipID: clipID,
                 titleLabel: "XVideos #\(eid)",
                 sourceKind: .xvideos,
+                state: .queued,
+                remoteVideoURLString: pageURL.absoluteString,
+                originalPageURLString: pageURL.absoluteString
+            )
+
+        case .pinse(let vid, let pageURL):
+            newRecord = DownloadedVideoRecord(
+                clipID: clipID,
+                titleLabel: "91PinSe #\(vid)",
+                sourceKind: .pinse,
                 state: .queued,
                 remoteVideoURLString: pageURL.absoluteString,
                 originalPageURLString: pageURL.absoluteString
@@ -357,7 +368,13 @@ final class DownloadManager {
     private func startTask(for rec: DownloadedVideoRecord) {
         let clipID = rec.clipID
 
-        // XVideos requires resolving a fresh signed MP4 CDN URL if no recent resumeData is held
+        // 1. 91PinSe: resolves playback API; downloads MP4 directly or downloads HLS MPEG-TS segments & remuxes to MP4
+        if rec.sourceKind == .pinse || clipID.hasPrefix("91pinse:") {
+            startPinseDownloadTask(for: rec)
+            return
+        }
+
+        // 2. XVideos requires resolving a fresh signed MP4 CDN URL if no recent resumeData is held
         if (rec.sourceKind == .xvideos || clipID.hasPrefix("xvideos:")) && resumeDataStore[clipID] == nil {
             rec.state = .downloading
             rec.errorMessage = nil
@@ -435,6 +452,238 @@ final class DownloadManager {
         }
 
         launchURLSessionDownload(for: rec, resolvedURL: remoteURL)
+    }
+
+    private func startPinseDownloadTask(for rec: DownloadedVideoRecord) {
+        let clipID = rec.clipID
+        rec.state = .downloading
+        rec.errorMessage = nil
+        liveProgress[clipID] = DownloadLiveProgress(receivedBytes: 0, expectedBytes: 0)
+        try? modelContext.save()
+        reloadFromDisk()
+
+        let lookupTarget = rec.originalPageURLString ?? clipID
+        let hlsTask = Task { [weak self] in
+            do {
+                let resolved = try await PinseStreamResolver.shared.resolve(rawURLOrID: lookupTarget)
+                try Task.checkCancellation()
+                guard let self else { return }
+
+                // Enrich metadata/cover from page HTML if record came from raw URL paste
+                if let currentRec = self.record(for: clipID),
+                   currentRec.titleLabel.hasPrefix("91PinSe #") || self.localCoverFileURL(for: clipID) == nil {
+                    await self.enrichPinseMetadataIfNeeded(clipID: clipID, pageURL: resolved.canonicalPageURL)
+                }
+
+                if !resolved.isHLS {
+                    self.resolvingTasks.removeValue(forKey: clipID)
+                    guard let currentRec = self.record(for: clipID), currentRec.state == .downloading else { return }
+                    currentRec.remoteVideoURLString = resolved.primaryURL.absoluteString
+                    try? self.modelContext.save()
+                    self.launchURLSessionDownload(for: currentRec, resolvedURL: resolved.primaryURL)
+                    return
+                }
+
+                let stagedMP4URL = try await self.downloadPinseHLSToStagedMP4(clipID: clipID, manifestURL: resolved.primaryURL)
+                try Task.checkCancellation()
+                self.resolvingTasks.removeValue(forKey: clipID)
+                self.finalizeStagedMP4(clipID: clipID, stagedURL: stagedMP4URL)
+            } catch is CancellationError {
+                // Paused or deleted by user
+            } catch {
+                guard !Task.isCancelled else { return }
+                guard let self else { return }
+                self.resolvingTasks.removeValue(forKey: clipID)
+                if let currentRec = self.record(for: clipID) {
+                    currentRec.state = .failed
+                    currentRec.errorMessage = error.localizedDescription
+                    try? self.modelContext.save()
+                }
+                self.liveProgress.removeValue(forKey: clipID)
+                self.reloadFromDisk()
+                self.scheduleQueuedTasksIfNeeded()
+            }
+        }
+
+        resolvingTasks[clipID] = hlsTask
+    }
+
+    private func enrichPinseMetadataIfNeeded(clipID: String, pageURL: URL) async {
+        var req = URLRequest(url: pageURL)
+        req.setValue(nil, forHTTPHeaderField: "Referer")
+        guard let (data, _) = try? await session.data(for: req) else { return }
+        let html = String(decoding: data, as: UTF8.self)
+
+        if let rec = record(for: clipID) {
+            if rec.titleLabel.hasPrefix("91PinSe #"),
+               let titleMatch = html.range(of: #"data-video-title=["']([^"']+)["']"#, options: .regularExpression) {
+                let snippet = String(html[titleMatch])
+                if let q1 = snippet.firstIndex(of: "\""), let q2 = snippet.lastIndex(of: "\""), q1 < q2 {
+                    let extracted = XVideosParser.decodeHTMLEntities(String(snippet[snippet.index(after: q1)..<q2]))
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !extracted.isEmpty {
+                        rec.titleLabel = extracted
+                    }
+                }
+            }
+
+            if localCoverFileURL(for: clipID) == nil,
+               let posterMatch = html.range(of: #"poster=["'](https?://[^"']+)["']"#, options: .regularExpression) {
+                let snippet = String(html[posterMatch])
+                if let q1 = snippet.firstIndex(of: "\""), let q2 = snippet.lastIndex(of: "\""), q1 < q2 {
+                    let urlStr = String(snippet[snippet.index(after: q1)..<q2])
+                    rec.directCoverURLString = urlStr
+                    if let posterURL = URL(string: urlStr),
+                       let coverData = await CoverImageCache.shared.cachedData(for: posterURL) {
+                        await saveCoverData(coverData, for: clipID)
+                    }
+                }
+            }
+            try? modelContext.save()
+            reloadFromDisk()
+        }
+    }
+
+    private func downloadPinseHLSToStagedMP4(clipID: String, manifestURL: URL) async throws -> URL {
+        let downloadSession = self.session
+        var activeManifestURL = manifestURL
+        var segmentURLs: [URL] = []
+
+        for _ in 0..<2 {
+            var mReq = URLRequest(url: activeManifestURL)
+            mReq.setValue(nil, forHTTPHeaderField: "Referer")
+            let (mData, mResp) = try await XVideosStreamResolver.fetchWithSingleRetry(request: mReq, session: downloadSession)
+            if let http = mResp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+                throw TwiClipAPIError.httpStatus(http.statusCode)
+            }
+            let mText = String(decoding: mData, as: UTF8.self)
+            let parsed = PinseParser.parseHLSManifestSegments(manifestText: mText, manifestURL: activeManifestURL)
+            if let variant = parsed.variantPlaylistURL {
+                activeManifestURL = variant
+            } else {
+                segmentURLs = parsed.segmentURLs
+                break
+            }
+        }
+
+        guard !segmentURLs.isEmpty else {
+            throw TwiClipAPIError.videoNotFoundInTweet
+        }
+
+        let stagingDir = FileManager.default.temporaryDirectory.appendingPathComponent("TwiClipStaging", isDirectory: true)
+        try FileManager.default.createDirectory(at: stagingDir, withIntermediateDirectories: true)
+        let stagingTSURL = stagingDir.appendingPathComponent("hls_\(UUID().uuidString).ts")
+        let stagedMP4URL = stagingDir.appendingPathComponent("remux_\(UUID().uuidString).mp4")
+
+        FileManager.default.createFile(atPath: stagingTSURL.path, contents: nil)
+        defer { try? FileManager.default.removeItem(at: stagingTSURL) }
+
+        let fileHandle = try FileHandle(forWritingTo: stagingTSURL)
+        defer { try? fileHandle.close() }
+
+        let totalSegments = segmentURLs.count
+        let batchConcurrency = 4
+        var completedSegments = 0
+        var totalBytesReceived: Int64 = 0
+
+        var batchStart = 0
+        while batchStart < totalSegments {
+            try Task.checkCancellation()
+            let batchEnd = min(totalSegments, batchStart + batchConcurrency)
+            let slice = Array(segmentURLs[batchStart..<batchEnd])
+
+            let batchPayloads = try await withThrowingTaskGroup(of: (Int, Data).self) { group -> [(Int, Data)] in
+                for (offsetInBatch, segURL) in slice.enumerated() {
+                    group.addTask {
+                        var sReq = URLRequest(url: segURL)
+                        sReq.setValue(nil, forHTTPHeaderField: "Referer")
+                        let (raw, resp) = try await XVideosStreamResolver.fetchWithSingleRetry(request: sReq, session: downloadSession)
+                        if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+                            throw TwiClipAPIError.httpStatus(http.statusCode)
+                        }
+                        let syncOff = PinseHLSResourceLoader.detectMPEGTSSyncOffset(in: raw)
+                        let cleanTS = syncOff > 0 ? raw.subdata(in: syncOff..<raw.count) : raw
+                        return (offsetInBatch, cleanTS)
+                    }
+                }
+
+                var collected: [(Int, Data)] = []
+                collected.reserveCapacity(slice.count)
+                for try await pair in group {
+                    collected.append(pair)
+                }
+                return collected.sorted { $0.0 < $1.0 }
+            }
+
+            for (_, tsBytes) in batchPayloads {
+                try fileHandle.write(contentsOf: tsBytes)
+                totalBytesReceived += Int64(tsBytes.count)
+                completedSegments += 1
+            }
+
+            let estimatedTotalBytes = max(
+                totalBytesReceived,
+                (totalBytesReceived * Int64(totalSegments)) / Int64(max(1, completedSegments))
+            )
+            self.liveProgress[clipID] = DownloadLiveProgress(
+                receivedBytes: totalBytesReceived,
+                expectedBytes: Int64(Double(estimatedTotalBytes) * 1.02)
+            )
+
+            batchStart = batchEnd
+        }
+
+        try? fileHandle.close()
+        try Task.checkCancellation()
+
+        // Remux concatenated MPEG-TS into a native ISO-BMFF .mp4 off the main thread
+        try await Task.detached(priority: .userInitiated) {
+            try await MPEGTSMP4Remuxer.remuxFile(at: stagingTSURL, to: stagedMP4URL)
+        }.value
+
+        return stagedMP4URL
+    }
+
+    private func finalizeStagedMP4(clipID: String, stagedURL: URL) {
+        guard let rec = record(for: clipID) else {
+            try? FileManager.default.removeItem(at: stagedURL)
+            return
+        }
+
+        let safeName = Self.safeFilename(for: clipID)
+        let relativeVideoPath = "Videos/\(safeName).mp4"
+        let destinationURL = mediaRootURL.appendingPathComponent(relativeVideoPath)
+
+        do {
+            if FileManager.default.fileExists(atPath: destinationURL.path) {
+                try FileManager.default.removeItem(at: destinationURL)
+            }
+            try FileManager.default.moveItem(at: stagedURL, to: destinationURL)
+            let fileSize = (try? destinationURL.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init) ?? 0
+
+            rec.localVideoRelativePath = relativeVideoPath
+            rec.fileSizeBytes = fileSize
+            rec.state = .completed
+            rec.completedAt = .now
+            rec.errorMessage = nil
+
+            liveProgress.removeValue(forKey: clipID)
+            try? modelContext.save()
+            reloadFromDisk()
+            scheduleQueuedTasksIfNeeded()
+
+            Task {
+                await enrichCompletedVideoMetadata(clipID: clipID, videoFileURL: destinationURL)
+            }
+        } catch {
+            try? FileManager.default.removeItem(at: stagedURL)
+            rec.state = .failed
+            rec.errorMessage = "保存 MP4 文件失败：\(error.localizedDescription)"
+            liveProgress.removeValue(forKey: clipID)
+            try? modelContext.save()
+            reloadFromDisk()
+            scheduleQueuedTasksIfNeeded()
+        }
     }
 
     private func launchURLSessionDownload(for rec: DownloadedVideoRecord, resolvedURL: URL) {

@@ -22,6 +22,7 @@ struct DiscoverView: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
+                sourceSwitcherBar
                 boardTabsBar
                 filterToolbar
 
@@ -37,8 +38,17 @@ struct DiscoverView: View {
             .background(Color(red: 0.047, green: 0.055, blue: 0.075))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .principal) {
-                    sourceSwitcherPill
+                ToolbarItem(placement: .topBarLeading) {
+                    HStack(spacing: 6) {
+                        Image(systemName: viewModel.selectedSource.badgeIcon)
+                            .foregroundStyle(Color.accentColor)
+                            .font(.subheadline.weight(.bold))
+                        Text(viewModel.selectedSource.displayName)
+                            .font(.headline.weight(.bold))
+                        Text(viewModel.selectedSource.domainLabel)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
                 }
 
                 ToolbarItemGroup(placement: .topBarTrailing) {
@@ -75,10 +85,10 @@ struct DiscoverView: View {
         }
     }
 
-    // MARK: - Top 3-Source Switcher
+    // MARK: - Top 4-Source Full-Width Switcher
 
-    private var sourceSwitcherPill: some View {
-        HStack(spacing: 2) {
+    private var sourceSwitcherBar: some View {
+        HStack(spacing: 4) {
             ForEach(VideoSiteSource.allCases) { source in
                 let isSelected = viewModel.selectedSource == source
                 Button {
@@ -92,8 +102,10 @@ struct DiscoverView: View {
                     Text(source.displayName)
                         .font(.caption.weight(isSelected ? .bold : .medium))
                         .foregroundStyle(isSelected ? .white : .secondary)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 7)
                         .background(
                             isSelected ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(Color.clear),
                             in: Capsule()
@@ -103,11 +115,13 @@ struct DiscoverView: View {
             }
         }
         .padding(3)
-        .background(.white.opacity(0.09), in: Capsule())
+        .background(.white.opacity(0.08), in: Capsule())
         .overlay(
             Capsule()
-                .strokeBorder(.white.opacity(0.12), lineWidth: 0.8)
+                .strokeBorder(.white.opacity(0.11), lineWidth: 0.8)
         )
+        .padding(.horizontal, 12)
+        .padding(.top, 6)
     }
 
     // MARK: - Subviews
@@ -184,8 +198,8 @@ struct DiscoverView: View {
                     }
                 }
 
-                // Category Tag Menu (Pektino & XVideos)
-                if source == .pektino || source == .xvideos {
+                // Category Tag Menu (Pektino, XVideos & 91PinSe)
+                if source == .pektino || source == .xvideos || source == .pinse {
                     Menu {
                         Button {
                             viewModel.updateCategory("")
@@ -282,7 +296,7 @@ struct DiscoverView: View {
                     .buttonStyle(.plain)
                 }
 
-                if viewModel.totalCount > 0 && source != .xvideos {
+                if viewModel.totalCount > 0 && source != .xvideos && source != .pinse {
                     Text("共 \(viewModel.totalCount.formatted()) 条")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
@@ -303,6 +317,8 @@ struct DiscoverView: View {
             placeholder = "输入 Pektino 视频代码 (如 Mx-wi6e-o4g698nn)…"
         case .xvideos:
             placeholder = "输入任意关键词搜索，或粘贴 XVideos 链接…"
+        case .pinse:
+            placeholder = "输入中文关键词搜索，或粘贴 91pinse.com 链接…"
         }
 
         return HStack(spacing: 8) {

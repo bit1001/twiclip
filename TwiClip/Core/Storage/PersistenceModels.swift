@@ -86,6 +86,7 @@ final class FavoriteClipRecord {
             if let raw = sourceRaw, let parsed = VideoSiteSource(rawValue: raw) {
                 return parsed
             }
+            if clipID.hasPrefix("91pinse:") { return .pinse }
             if clipID.hasPrefix("xvideos:") { return .xvideos }
             if clipID.hasPrefix("pektino:") { return .pektino }
             return .twiclip
@@ -158,6 +159,7 @@ enum DownloadSourceKind: String, Codable, Sendable {
     case twiclip = "twiclip"
     case pektino = "pektino"
     case xvideos = "xvideos"
+    case pinse = "pinse"
     case xTweet = "xTweet"
 
     var label: String {
@@ -165,6 +167,7 @@ enum DownloadSourceKind: String, Codable, Sendable {
         case .twiclip: return "TwiClip"
         case .pektino: return "Pektino"
         case .xvideos: return "XVideos"
+        case .pinse: return "91PinSe"
         case .xTweet: return "X 推文解析"
         }
     }
@@ -260,7 +263,9 @@ final class DownloadedVideoRecord {
 
     func toClipItem() -> ClipItem {
         let mappedSource: VideoSiteSource
-        if sourceKind == .xvideos || clipID.hasPrefix("xvideos:") {
+        if sourceKind == .pinse || clipID.hasPrefix("91pinse:") {
+            mappedSource = .pinse
+        } else if sourceKind == .xvideos || clipID.hasPrefix("xvideos:") {
             mappedSource = .xvideos
         } else if sourceKind == .pektino || clipID.hasPrefix("pektino:") {
             mappedSource = .pektino
@@ -268,6 +273,7 @@ final class DownloadedVideoRecord {
             mappedSource = .twiclip
         }
 
+        let needsDynamic = (mappedSource == .xvideos || mappedSource == .pinse)
         return ClipItem(
             id: clipID,
             source: mappedSource,
@@ -280,7 +286,7 @@ final class DownloadedVideoRecord {
             durationSeconds: durationSeconds,
             page: originalPageURLString,
             directCoverURLString: directCoverURLString,
-            directVideoURLString: mappedSource == .xvideos ? nil : remoteVideoURLString,
+            directVideoURLString: needsDynamic ? nil : remoteVideoURLString,
             directTweetURLString: originalPageURLString,
             title: titleLabel
         )

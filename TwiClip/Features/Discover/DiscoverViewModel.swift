@@ -18,6 +18,7 @@ final class DiscoverViewModel {
     private(set) var totalCount: Int = 0
     private(set) var pektinoTags: [PektinoTag] = []
     private(set) var xvideosTags: [PektinoTag] = XVideosParser.defaultCategories
+    private(set) var pinseTags: [PektinoTag] = PinseParser.defaultCategories
     private(set) var isLoadingInitial = false
     private(set) var isLoadingMore = false
     private(set) var errorMessage: String?
@@ -44,6 +45,7 @@ final class DiscoverViewModel {
         case .twiclip: return []
         case .pektino: return pektinoTags
         case .xvideos: return xvideosTags
+        case .pinse: return pinseTags
         }
     }
 
@@ -63,7 +65,7 @@ final class DiscoverViewModel {
     var hasActiveFilters: Bool {
         selectedDuration != .any
             || (selectedSource == .twiclip && selectedLikes != .any)
-            || ((selectedSource == .pektino || selectedSource == .xvideos) && !selectedCategoryCode.isEmpty)
+            || ((selectedSource == .pektino || selectedSource == .xvideos || selectedSource == .pinse) && !selectedCategoryCode.isEmpty)
             || hasNonEmptySearch
     }
 
@@ -191,6 +193,8 @@ final class DiscoverViewModel {
 
             if activeSource == .xvideos, let discovered = response.discoveredTags, !discovered.isEmpty {
                 mergeXVideosCategories(discovered)
+            } else if activeSource == .pinse, let discovered = response.discoveredTags, !discovered.isEmpty {
+                mergePinseCategories(discovered)
             }
 
             if let explicitHasNext = response.hasNextPage {
@@ -276,6 +280,16 @@ final class DiscoverViewModel {
         xvideosTags = combined
     }
 
+    private func mergePinseCategories(_ discovered: [PektinoTag]) {
+        var existingCodes = Set(pinseTags.map(\.code))
+        var combined = pinseTags
+        for tag in discovered where !existingCodes.contains(tag.code) {
+            existingCodes.insert(tag.code)
+            combined.append(tag)
+        }
+        pinseTags = combined
+    }
+
     func handleCoverLoadError(for item: ClipItem, isDownloadedOffline: Bool) {
         let clipID = item.id
         guard !isDownloadedOffline,
@@ -307,7 +321,7 @@ final class DiscoverViewModel {
                 }
             }
 
-        case .xvideos:
+        case .xvideos, .pinse:
             omittedClipIDs.insert(clipID)
         }
     }

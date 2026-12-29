@@ -90,7 +90,7 @@ final class PlayerPoolCoordinator {
             return
         }
 
-        // 3. Dynamic resolution required (e.g. XVideos detail page HLS / MP4 extraction)
+        // 3. Dynamic resolution required (XVideos / 91PinSe)
         if clip.requiresDynamicStreamResolution {
             player.pause()
             isPlaying = false
@@ -100,20 +100,13 @@ final class PlayerPoolCoordinator {
             let expectedID = clip.id
             activeResolveTask = Task { [weak self] in
                 do {
-                    let resolved = try await XVideosStreamResolver.shared.resolve(for: clip)
-                    guard !Task.isCancelled else { return }
-                    guard let self, self.currentClipID == expectedID else { return }
+                    guard let self else { return }
+                    let (item, detectedDur) = try await self.resolveDynamicPlayerItem(for: clip)
+                    guard !Task.isCancelled, self.currentClipID == expectedID else { return }
 
-                    guard let playbackURL = resolved.preferredPlaybackURL else {
-                        self.isBuffering = false
-                        self.playbackError = "未能从页面提取到可用视频流"
-                        return
-                    }
-
-                    if let dur = resolved.durationSeconds, dur > 0, self.duration <= 0 {
+                    if let dur = detectedDur, dur > 0, self.duration <= 0 {
                         self.duration = dur
                     }
-                    let item = self.makePlayerItem(url: playbackURL)
                     self.attachAndPlay(item: item, for: clip)
                 } catch {
                     guard !Task.isCancelled else { return }
@@ -223,11 +216,37 @@ final class PlayerPoolCoordinator {
     // MARK: - Private Helpers
 
     private func makePlayerItem(url: URL) -> AVPlayerItem {
-        let asset = AVURLAsset(url: url)
+        makePlayerItem(asset: AVURLAsset(url: url))
+    }
+
+    private func makePlayerItem(asset: AVURLAsset) -> AVPlayerItem {
         let item = AVPlayerItem(asset: asset)
         item.preferredForwardBufferDuration = 5.0
         item.audioTimePitchAlgorithm = .timeDomain
         return item
+    }
+
+    private func resolveDynamicPlayerItem(for clip: ClipItem) async throws -> (item: AVPlayerItem, detectedDuration: Double?) {
+        switch clip.source {
+        case .xvideos:
+            let resolved = try await XVideosStreamResolver.shared.resolve(for: clip)
+            guard let playbackURL = resolved.preferredPlaybackURL else {
+                throw TwiClipAPIError.videoNotFoundInTweet
+            }
+            return (makePlayerItem(url: playbackURL), resolved.durationSeconds)
+
+        case .pinse:
+            let resolved = try await PinseStreamResolver.shared.resolve(for: clip)
+            if resolved.isHLS {
+                let asset = PinseHLSResourceLoader.shared.makePlayableAsset(from: resolved.primaryURL)
+                return (makePlayerItem(asset: asset), nil)
+            } else {
+                return (makePlayerItem(url: resolved.primaryURL), nil)
+            }
+
+        case .twiclip, .pektino:
+            return (makePlayerItem(url: clip.streamURL), clip.durationSeconds)
+        }
     }
 
     private func updatePreloadWindow(
@@ -253,13 +272,12 @@ final class PlayerPoolCoordinator {
                             self?.preloadingIDs.remove(neighborID)
                         }
                     }
-                    guard let resolved = try? await XVideosStreamResolver.shared.resolve(for: neighbor),
-                          let playbackURL = resolved.preferredPlaybackURL else {
+                    guard let self else { return }
+                    guard let (item, _) = try? await self.resolveDynamicPlayerItem(for: neighbor) else {
                         return
                     }
-                    guard let self else { return }
                     if keepIDs.contains(neighborID), self.currentClipID != neighborID {
-                        self.preloadedItems[neighborID] = self.makePlayerItem(url: playbackURL)
+                        self.preloadedItems[neighborID] = item
                     }
                 }
             } else {
@@ -366,7 +384,7 @@ final class PlayerPoolCoordinator {
             if let code = clip.pektinoUrlCd {
                 await TwiClipAPIClient.shared.reportPektinoBroken(urlCd: code)
             }
-        case .xvideos:
+        case .xvideos, .pinse:
             break
         }
         playbackError = fallbackError ?? "视频流加载失败，请检查网络或上滑切换下一条"

@@ -197,11 +197,11 @@ struct ImmersivePlayerView: View {
                     Button {
                         openURL(clip.tweetRedirectURL)
                     } label: {
-                        Label(clip.source == .xvideos ? "在浏览器打开原网页" : "在 X 打开原推文", systemImage: "arrow.up.right.square")
+                        Label((clip.source == .xvideos || clip.source == .pinse) ? "在浏览器打开原网页" : "在 X 打开原推文", systemImage: "arrow.up.right.square")
                     }
 
                     Button {
-                        let copyStr = clip.source == .xvideos ? clip.tweetRedirectURL.absoluteString : clip.streamURL.absoluteString
+                        let copyStr = (clip.source == .xvideos || clip.source == .pinse) ? clip.tweetRedirectURL.absoluteString : clip.streamURL.absoluteString
                         UIPasteboard.general.string = copyStr
                         toastManager.show("已复制视频链接", style: .info)
                     } label: {
@@ -225,6 +225,7 @@ struct ImmersivePlayerView: View {
         case .twiclip: return Color.blue.opacity(0.78)
         case .pektino: return Color.purple.opacity(0.78)
         case .xvideos: return Color.red.opacity(0.78)
+        case .pinse: return Color.orange.opacity(0.82)
         }
     }
 
@@ -265,7 +266,7 @@ struct ImmersivePlayerView: View {
                 }
 
                 if let author = clip.authorHandle, !author.isEmpty {
-                    Text(clip.source == .xvideos ? author : "@\(author)")
+                    Text((clip.source == .xvideos || clip.source == .pinse) ? author : "@\(author)")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.cyan)
                         .lineLimit(1)
@@ -355,7 +356,7 @@ struct ImmersivePlayerView: View {
                         .frame(width: 46, height: 46)
                         .background(.ultraThinMaterial, in: Circle())
 
-                    Text((clip.source == .xvideos && clip.likes == 0) ? "收藏" : clip.formattedLikes)
+                    Text(((clip.source == .xvideos || clip.source == .pinse) && clip.likes == 0) ? "收藏" : clip.formattedLikes)
                         .font(.caption2.weight(.bold))
                         .monospacedDigit()
                         .foregroundStyle(.white)

@@ -17,6 +17,7 @@ struct ValidatedTweetURL: Equatable, Sendable {
 enum DirectVideoDownloadTarget: Equatable, Sendable {
     case xTweet(ValidatedTweetURL)
     case xvideos(eid: String, canonicalPageURL: URL)
+    case pinse(videoID: String, canonicalPageURL: URL)
 
     var clipIdentifier: String {
         switch self {
@@ -24,6 +25,8 @@ enum DirectVideoDownloadTarget: Equatable, Sendable {
             return tweet.clipIdentifier
         case .xvideos(let eid, _):
             return "xvideos:\(eid)"
+        case .pinse(let vid, _):
+            return "91pinse:\(vid)"
         }
     }
 
@@ -33,6 +36,8 @@ enum DirectVideoDownloadTarget: Equatable, Sendable {
             return "X 推文 ID: \(tweet.statusID)"
         case .xvideos(let eid, _):
             return "XVideos 视频 ID: \(eid)"
+        case .pinse(let vid, _):
+            return "91PinSe 视频 ID: \(vid)"
         }
     }
 }
@@ -46,13 +51,13 @@ enum TweetURLValidationError: LocalizedError, Equatable {
     var errorDescription: String? {
         switch self {
         case .emptyInput:
-            return "请输入或粘贴 X / Twitter 或 XVideos 视频链接"
+            return "请输入或粘贴 X / XVideos / 91PinSe 视频链接"
         case .invalidURL:
             return "未识别到有效的视频网页链接"
         case .unsupportedHost:
-            return "仅支持 x.com / twitter.com 推文链接或 xvideos.com 视频链接"
+            return "仅支持 x.com / twitter.com、xvideos.com 或 91pinse.com 视频链接"
         case .missingStatusID:
-            return "链接中未包含有效的视频 ID（如 /status/123... 或 /video.abc...）"
+            return "链接中未包含有效的视频 ID（如 /status/123、/video.abc 或 /v/478452）"
         }
     }
 }
@@ -66,11 +71,12 @@ enum TweetURLValidator {
         "mobile.twitter.com"
     ]
 
-    /// Validates either an X/Twitter post URL or an XVideos video URL from raw user text.
+    /// Validates an X/Twitter post URL, XVideos video URL, or 91PinSe video URL from raw user text.
     static func validateAnyVideoURL(
         _ rawInput: String,
         twiclipBaseURL: URL = TwiClipConstants.baseURL,
-        xvideosBaseURL: URL = TwiClipConstants.xvideosBaseURL
+        xvideosBaseURL: URL = TwiClipConstants.xvideosBaseURL,
+        pinseBaseURL: URL = TwiClipConstants.pinseBaseURL
     ) throws -> DirectVideoDownloadTarget {
         let trimmed = rawInput.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
@@ -79,6 +85,10 @@ enum TweetURLValidator {
 
         if let xvTarget = XVideosParser.extractVideoTarget(from: trimmed, baseURL: xvideosBaseURL) {
             return .xvideos(eid: xvTarget.eid, canonicalPageURL: xvTarget.canonicalPageURL)
+        }
+
+        if let pinseTarget = PinseParser.extractVideoTarget(from: trimmed, baseURL: pinseBaseURL) {
+            return .pinse(videoID: pinseTarget.videoID, canonicalPageURL: pinseTarget.canonicalPageURL)
         }
 
         let tweet = try validate(trimmed, baseURL: twiclipBaseURL)

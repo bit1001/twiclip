@@ -4,6 +4,7 @@ enum TwiClipConstants {
     static let baseURL = URL(string: "https://twiclip.app")!
     static let pektinoBaseURL = URL(string: "https://pektino.com")!
     static let xvideosBaseURL = URL(string: "https://www.xvideos.com")!
+    static let pinseBaseURL = URL(string: "https://91pinse.com")!
     static let pageSize = 40
     static let userAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148"
 }
@@ -14,6 +15,7 @@ enum VideoSiteSource: String, CaseIterable, Identifiable, Codable, Sendable {
     case twiclip = "twiclip"
     case pektino = "pektino"
     case xvideos = "xvideos"
+    case pinse = "pinse"
 
     var id: String { rawValue }
 
@@ -22,6 +24,16 @@ enum VideoSiteSource: String, CaseIterable, Identifiable, Codable, Sendable {
         case .twiclip: return "TwiClip"
         case .pektino: return "Pektino"
         case .xvideos: return "XVideos"
+        case .pinse: return "91PinSe"
+        }
+    }
+
+    var shortTabName: String {
+        switch self {
+        case .twiclip: return "TwiClip"
+        case .pektino: return "Pektino"
+        case .xvideos: return "XVideos"
+        case .pinse: return "91品色"
         }
     }
 
@@ -30,6 +42,7 @@ enum VideoSiteSource: String, CaseIterable, Identifiable, Codable, Sendable {
         case .twiclip: return "twiclip.app"
         case .pektino: return "pektino.com/en"
         case .xvideos: return "xvideos.com"
+        case .pinse: return "91pinse.com"
         }
     }
 
@@ -38,6 +51,7 @@ enum VideoSiteSource: String, CaseIterable, Identifiable, Codable, Sendable {
         case .twiclip: return "bolt.horizontal.circle.fill"
         case .pektino: return "globe.americas.fill"
         case .xvideos: return "play.tv.fill"
+        case .pinse: return "sparkles.tv.fill"
         }
     }
 
@@ -46,6 +60,7 @@ enum VideoSiteSource: String, CaseIterable, Identifiable, Codable, Sendable {
         case .twiclip: return TwiClipConstants.baseURL
         case .pektino: return TwiClipConstants.pektinoBaseURL
         case .xvideos: return TwiClipConstants.xvideosBaseURL
+        case .pinse: return TwiClipConstants.pinseBaseURL
         }
     }
 }
@@ -141,6 +156,8 @@ enum ClipBoard: String, CaseIterable, Identifiable, Codable, Sendable {
             return [.heat, .day1, .day7, .day30, .treasure, .random, .all]
         case .xvideos:
             return [.heat, .treasure, .day1, .day7, .day30, .random]
+        case .pinse:
+            return [.heat, .realtime, .day1, .day7, .day30, .treasure, .all]
         }
     }
 
@@ -155,21 +172,26 @@ enum ClipBoard: String, CaseIterable, Identifiable, Codable, Sendable {
             case .twiclip: return "热门"
             case .pektino: return "趋势"
             case .xvideos: return "首页推荐"
+            case .pinse: return "当前最热"
             }
         case .day1:
-            return "24小时"
+            return source == .pinse ? "最近精选" : "24小时"
         case .day7:
-            return "7天"
+            return source == .pinse ? "本周最热" : "7天"
         case .day30:
-            return "30天"
+            return source == .pinse ? "本月最热" : "30天"
         case .realtime:
-            return "最新"
+            return source == .pinse ? "正在流行" : "最新"
         case .treasure:
-            return source == .xvideos ? "月度最佳" : "宝藏"
+            switch source {
+            case .xvideos: return "月度最佳"
+            case .pinse: return "本月收藏"
+            default: return "宝藏"
+            }
         case .random:
             return "随机"
         case .all:
-            return "全部"
+            return source == .pinse ? "最新全部" : "全部"
         }
     }
 
@@ -207,6 +229,18 @@ enum ClipBoard: String, CaseIterable, Identifiable, Codable, Sendable {
         }
     }
 
+    var pinseBoardPath: String {
+        switch self {
+        case .heat: return "rank/current-hot"
+        case .realtime: return "rank/popular-now"
+        case .day1: return "rank/recently-featured"
+        case .day7: return "rank/weekly-hot"
+        case .day30: return "rank/month-hot"
+        case .treasure: return "rank/month-favorite"
+        case .all, .random: return "v/"
+        }
+    }
+
     var isSortLocked: Bool {
         isSortLocked(for: .twiclip)
     }
@@ -220,6 +254,8 @@ enum ClipBoard: String, CaseIterable, Identifiable, Codable, Sendable {
         case .xvideos:
             if hasSearchQuery { return false }
             return self == .heat || self == .treasure || self == .random
+        case .pinse:
+            return true
         }
     }
 
@@ -235,6 +271,8 @@ enum ClipBoard: String, CaseIterable, Identifiable, Codable, Sendable {
             return self != .all && self != .random
         case .xvideos:
             return self == .treasure || self == .heat
+        case .pinse:
+            return self != .all
         }
     }
 
@@ -263,6 +301,8 @@ enum ClipBoard: String, CaseIterable, Identifiable, Codable, Sendable {
                 return [.rank]
             }
             return [.rank, .views, .likes, .duration, .recent]
+        case .pinse:
+            return [.rank]
         }
     }
 
@@ -286,6 +326,8 @@ enum ClipBoard: String, CaseIterable, Identifiable, Codable, Sendable {
             if self == .day1 || self == .day7 || self == .day30 {
                 return .views
             }
+            return .rank
+        case .pinse:
             return .rank
         }
     }
@@ -474,7 +516,7 @@ struct ClipFeedQuery: Equatable, Sendable {
     var hasActiveFilters: Bool {
         duration != .any
             || (source == .twiclip && likes != .any)
-            || ((source == .pektino || source == .xvideos) && !categoryCode.isEmpty)
+            || ((source == .pektino || source == .xvideos || source == .pinse) && !categoryCode.isEmpty)
             || hasNonEmptySearch
     }
 
@@ -588,6 +630,28 @@ struct ClipFeedQuery: Equatable, Sendable {
         } else {
             return baseURL.appendingPathComponent("new/\(zeroBasedPage)")
         }
+    }
+
+    /// Builds 91pinse.com listing/ranking/search URL.
+    func pinseEndpointURL(baseURL: URL = TwiClipConstants.pinseBaseURL) -> URL? {
+        let trimmedSearch = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        let keyword = !trimmedSearch.isEmpty ? trimmedSearch : categoryCode.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        if !keyword.isEmpty {
+            var components = URLComponents(url: baseURL.appendingPathComponent("v/search"), resolvingAgainstBaseURL: false)
+            var qItems = [URLQueryItem(name: "keyword", value: keyword)]
+            if page > 1 {
+                qItems.append(URLQueryItem(name: "page", value: String(page)))
+            }
+            components?.queryItems = qItems
+            return components?.url
+        }
+
+        let targetURL = baseURL.appendingPathComponent(board.pinseBoardPath)
+        guard page > 1 else { return targetURL }
+        var components = URLComponents(url: targetURL, resolvingAgainstBaseURL: false)
+        components?.queryItems = [URLQueryItem(name: "page", value: String(page))]
+        return components?.url
     }
 }
 
@@ -749,8 +813,17 @@ struct ClipItem: Codable, Identifiable, Hashable, Sendable {
         return id
     }
 
+    /// Raw numeric video ID when clip originates from 91PinSe (`91pinse:<vid>`).
+    var pinseVideoID: String? {
+        guard source == .pinse else { return nil }
+        if id.hasPrefix("91pinse:") {
+            return String(id.dropFirst("91pinse:".count))
+        }
+        return id
+    }
+
     var requiresDynamicStreamResolution: Bool {
-        source == .xvideos && (directVideoURLString == nil || directVideoURLString?.isEmpty == true)
+        (source == .xvideos || source == .pinse) && (directVideoURLString == nil || directVideoURLString?.isEmpty == true)
     }
 
     var displayShortID: String {
@@ -759,6 +832,9 @@ struct ClipItem: Codable, Identifiable, Hashable, Sendable {
         }
         if let eid = xvideosEID {
             return eid
+        }
+        if let vid = pinseVideoID {
+            return vid
         }
         return String(id.prefix(14))
     }
