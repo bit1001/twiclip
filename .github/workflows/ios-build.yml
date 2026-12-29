@@ -25,12 +25,13 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Ensure XcodeGen Installed
-        env:
-          HOMEBREW_NO_AUTO_UPDATE: "1"
-          HOMEBREW_NO_INSTALL_CLEANUP: "1"
         run: |
           if ! command -v xcodegen >/dev/null 2>&1; then
-            brew install xcodegen
+            curl -fsSL https://github.com/yonaskolb/XcodeGen/releases/download/2.42.0/xcodegen.zip -o /tmp/xcodegen.zip
+            unzip -q /tmp/xcodegen.zip -d /tmp/xcodegen-pkg
+            sudo cp -R /tmp/xcodegen-pkg/xcodegen/bin/xcodegen /usr/local/bin/xcodegen
+            sudo cp -R /tmp/xcodegen-pkg/xcodegen/share/xcodegen /usr/local/share/xcodegen || true
+            sudo chmod +x /usr/local/bin/xcodegen
           fi
           xcodegen --version
 
@@ -50,11 +51,16 @@ jobs:
                           sys.exit(0)
           sys.exit(1)
           ")
-          echo "Running unit tests on Simulator UDID: $SIM_UDID"
+          echo "Booting headless Simulator UDID: $SIM_UDID"
+          xcrun simctl boot "$SIM_UDID" || true
+          xcrun simctl bootstatus "$SIM_UDID" -b
           xcodebuild test \
             -project TwiClip.xcodeproj \
             -scheme TwiClip \
             -destination "platform=iOS Simulator,id=$SIM_UDID" \
+            -parallel-testing-enabled NO \
+            -test-timeouts-enabled YES \
+            -default-test-execution-time-allowance 60 \
             CODE_SIGN_IDENTITY="" \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGNING_ALLOWED=NO
